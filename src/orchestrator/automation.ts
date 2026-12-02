@@ -1,0 +1,319 @@
+import { createHash } from 'node:crypto';
+import { createReadStream } from 'node:fs';
+import { access, mkdir, readFile, readdir, rename, stat, unlink, writeFile } from 'node:fs/promises';
+import { watch, type FSWatcher } from 'node:fs';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { spawn } from 'node:child_process';
+import { loadEnv } from '../config/env.js';
+import { logger } from '../utils/logger.js';
+import { initializeDatabase } from '../storage/database.js';
+import { JobStore, type VideoJob } from '../storage/job-store.js';
+import { editingPlanSchema } from './editing-plan-schema.js';
+import { runRenderQa } from './render-qa.js';
+
+const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', '..');
+const rawDirectory = path.join(root, 'projects', 'raw');
+const outputDirectory = path.join(root, 'output');
+const localTempDirectory = path.join(outputDirectory, 'render-temp');
+const doneDirectory = path.join(root, 'projects', 'done');
+const qaRoot = path.join(root, 'projects', 'qa');
+const txsCliPath = path.join(root, 'node_modules', 'tsx', 'dist', 'cli.mjs');
+const allowedExtensions = new Set(['.mov', '.mp4', '.m4v', '.mkv', '.webm', '.avi']);
+const env = loadEnv();
+const database = initializeDatabase();
+const jobs = new JobStore(database);
+const stableFiles = new Map<string, { signature: string; unchangedSamples: number; nextSampleAt: number }>();
+const acceptedFiles = new Map<string, string>();
+const sleep = (milliseconds: number) => new Promise((resolveSleep) => setTimeout(resolveSleep, milliseconds));
+
+const sha256File = async (filePath: string): Promise<string> => {
+  const digest = createHash('sha256');
+  for await (const chunk of createReadStream(filePath)) digest.update(chunk);
+  return digest.digest('hex');
+};
+
+const safeSlug = (filePath: string) => path.basename(filePath, path.extname(filePath))
+  .replace(/[^a-zA-Z0-9_-]/g, '_').slice(0, 48) || 'video';
+
+const runProcess = (args: string[], label: string): Promise<void> => new Promise((resolveRun, rejectRun) => {
+  const child = spawn(process.execPath, [txsCliPath, ...args], {
+    cwd: root,
+    env: {
+      ...process.env,
+      TEMP: localTempDirectory,
+      TMP: localTempDirectory,
+    },
+    stdio: 'inherit',
+  });
+  child.once('error', rejectRun);
+  child.once('exit', (code, signal) => {
+    if (code === 0) resolveRun();
+    else rejectRun(new Error(`${label} exited with ${signal ?? `code ${code}`}`));
+  });
+});
+
+const fileSignature = (info: Awaited<ReturnType<typeof stat>>) => `${info.size}:${info.mtimeMs}`;
+
+async function scanRawDirectory(): Promise<void> {
+  await mkdir(rawDirectory, { recursive: true });
+  const entries = await readdir(rawDirectory, { withFileTypes: true });
+  const visible = new Set<string>();
+  const now = Date.now();
+
+  for (const entry of entries) {
+    if (!entry.isFile() || !allowedExtensions.has(path.extname(entry.name).toLowerCase())) continue;
+    const absolutePath = path.join(rawDirectory, entry.name);
+    visible.add(absolutePath);
+    const info = await stat(absolutePath).catch(() => null);
+    if (!info || info.size === 0) continue;
+    const signature = fileSignature(info);
+    const acceptedSignature = acceptedFiles.get(absolutePath);
+    if (acceptedSignature === signature) continue;
+
+    const stability = stableFiles.get(absolutePath);
+    if (!stability || stability.signature !== signature) {
+      stableFiles.set(absolutePath, { signature, unchangedSamples: 0, nextSampleAt: now + env.FILE_STABILITY_MS });
+      continue;
+    }
+    if (now < stability.nextSampleAt) continue;
+    stability.unchangedSamples += 1;
+    stability.nextSampleAt = now + env.FILE_STABILITY_MS;
+    if (stability.unchangedSamples < env.FILE_STABLE_SAMPLES) continue;
+
+    const sourceHash = await sha256File(absolutePath);
+    const afterHash = await stat(absolutePath).catch(() => null);
+    if (!afterHash || fileSignature(afterHash) !== signature) {
+      stableFiles.delete(absolutePath);
+      continue;
+    }
+    const sourceRelativePath = path.relative(root, absolutePath).replaceAll('\\', '/');
+    const baseSlug = safeSlug(absolutePath);
+    const candidateAnalysisPath = path.join(root, 'projects', 'footage_analysis', baseSlug, 'footage_analysis.json');
+    let reuseExistingSlug = false;
+    try {
+      const analysis = JSON.parse(await readFile(candidateAnalysisPath, 'utf8')) as { source?: { path?: string; sha256?: string } };
+      reuseExistingSlug = analysis.source?.path === sourceRelativePath && analysis.source.sha256 === sourceHash;
+    } catch {
+      // A new clip gets a hash-qualified workspace slug so other clips with the same name cannot collide.
+    }
+    const identity = createHash('sha256').update(`${sourceRelativePath}\0${sourceHash}`).digest('hex');
+    const projectSlug = reuseExistingSlug ? baseSlug : `${baseSlug}-${identity.slice(0, 10)}`;
+    const jobId = `job-${identity.slice(0, 24)}`;
+    const inserted = jobs.enqueue({
+      id: jobId,
+      configJson: JSON.stringify({ sourcePath: sourceRelativePath, sourceHash, projectSlug }),
+      sourcePath: sourceRelativePath,
+      sourceHash,
+      projectSlug,
+      maxAttempts: env.QUEUE_MAX_ATTEMPTS,
+    });
+    acceptedFiles.set(absolutePath, signature);
+    stableFiles.delete(absolutePath);
+    if (inserted) logger.info({ jobId, source: sourceRelativePath, projectSlug }, 'Stable raw video added to the queue');
+  }
+
+  for (const filePath of stableFiles.keys()) if (!visible.has(filePath)) stableFiles.delete(filePath);
+}
+
+async function runJob(job: VideoJob): Promise<void> {
+  const configuration = JSON.parse(job.config_json) as { sourcePath: string; sourceHash: string; projectSlug: string };
+  const sourcePath = path.resolve(root, configuration.sourcePath);
+  const projectSlug = job.project_slug || configuration.projectSlug;
+  const analysisPath = path.join(root, 'projects', 'footage_analysis', projectSlug, 'footage_analysis.json');
+  const planPath = path.join(root, 'projects', 'editing_plans', projectSlug, 'editing_plan.json');
+  const stagingDirectory = path.join(outputDirectory, 'queue-staging');
+  const stagedOutputPath = path.join(stagingDirectory, `${job.id}.mp4`);
+  const stagedCoverPath = path.join(stagingDirectory, `${job.id}-cover.png`);
+  const finalOutputPath = path.join(doneDirectory, `${projectSlug}-${job.id.slice(-8)}-final.mp4`);
+  const finalCoverPath = path.join(doneDirectory, `${projectSlug}-${job.id.slice(-8)}-cover.png`);
+  const qaDirectory = path.join(qaRoot, projectSlug);
+  const attemptReportPath = path.join(qaDirectory, `qa_report.attempt-${job.attempt_count}.json`);
+  const reportPath = path.join(qaDirectory, 'qa_report.json');
+  await mkdir(localTempDirectory, { recursive: true });
+  await mkdir(stagingDirectory, { recursive: true });
+
+  const actualHash = await sha256File(sourcePath);
+  if (actualHash !== job.source_hash) throw new Error('Raw source changed after it entered the queue; refusing to process it.');
+
+  jobs.setStage(job.id, 'analyzing');
+  let useCachedAnalysis = false;
+  try {
+    const currentAnalysis = JSON.parse(await readFile(analysisPath, 'utf8')) as { source?: { path?: string; sha256?: string } };
+    useCachedAnalysis = currentAnalysis.source?.path === configuration.sourcePath && currentAnalysis.source.sha256 === job.source_hash;
+  } catch {
+    // No valid report for this exact source. The local analyzer will create one.
+  }
+  if (useCachedAnalysis) {
+    logger.info({ jobId: job.id, projectSlug }, 'Using matching footage analysis already on disk');
+  } else {
+    await runProcess([path.join(root, 'src', 'orchestrator', 'analyze-footage.ts'), sourcePath, projectSlug], 'Footage analysis');
+  }
+
+  jobs.setStage(job.id, 'planning');
+  await runProcess([path.join(root, 'src', 'orchestrator', 'plan-edit.ts'), projectSlug], 'Editing plan generation');
+  const plan = editingPlanSchema.parse(JSON.parse(await readFile(planPath, 'utf8')));
+  if (plan.source.footageSha256 !== job.source_hash) throw new Error('Editing plan source fingerprint does not match the queued footage.');
+  const referencePath = path.resolve(root, plan.source.referencePath);
+  const actualReferenceHash = await sha256File(referencePath);
+  if (actualReferenceHash.toLowerCase() !== plan.source.referenceSha256.toLowerCase()) {
+    throw new Error('Reference video changed after reference analysis; refresh the reference profile before rendering.');
+  }
+
+  jobs.setStage(job.id, 'rendering');
+  const existingStage = await access(stagedOutputPath).then(() => true).catch(() => false);
+  if (existingStage) {
+    logger.info({ jobId: job.id, stagedOutputPath }, 'Reusing the staged render to resume its QA step');
+  } else {
+    await runProcess([
+      path.join(root, 'src', 'orchestrator', 'render-footage.ts'),
+      `--clip=${projectSlug}`,
+      `--output=${path.relative(root, stagedOutputPath).replaceAll('\\', '/')}`,
+      `--cover-output=${path.relative(root, stagedCoverPath).replaceAll('\\', '/')}`,
+    ], 'Planned render');
+  }
+  const existingCover = await access(stagedCoverPath).then(() => true).catch(() => false);
+  if (!existingCover) {
+    await runProcess([
+      path.join(root, 'src', 'orchestrator', 'render-footage.ts'),
+      `--clip=${projectSlug}`,
+      `--cover-output=${path.relative(root, stagedCoverPath).replaceAll('\\', '/')}`,
+      '--cover-only',
+    ], 'Product cover generation');
+  }
+
+  jobs.setStage(job.id, 'qa');
+  await mkdir(qaDirectory, { recursive: true });
+  let qaReport: Awaited<ReturnType<typeof runRenderQa>>;
+  try {
+    qaReport = await runRenderQa({ jobId: job.id, outputPath: stagedOutputPath, plan, projectSlug });
+  } catch (error) {
+    await unlink(stagedOutputPath).catch(() => undefined);
+    await unlink(stagedCoverPath).catch(() => undefined);
+    throw error;
+  }
+  const reportWithTarget = { ...qaReport, outputPath: path.relative(root, finalOutputPath).replaceAll('\\', '/') };
+  await writeFile(attemptReportPath, `${JSON.stringify(reportWithTarget, null, 2)}\n`, 'utf8');
+  jobs.setQaReport(job.id, path.relative(root, attemptReportPath).replaceAll('\\', '/'));
+  if (!qaReport.passed) {
+    const failedChecks = qaReport.checks.filter((check) => !check.passed).map((check) => check.name);
+    await unlink(stagedOutputPath).catch(() => undefined);
+    await unlink(stagedCoverPath).catch(() => undefined);
+    throw new Error(`Render QA failed: ${failedChecks.join(', ')}`);
+  }
+
+  await rename(stagedOutputPath, finalOutputPath);
+  await rename(stagedCoverPath, finalCoverPath);
+  await writeFile(reportPath, `${JSON.stringify({ ...reportWithTarget, passed: true }, null, 2)}\n`, 'utf8');
+  jobs.complete(job.id, path.relative(root, finalOutputPath).replaceAll('\\', '/'), path.relative(root, reportPath).replaceAll('\\', '/'));
+  logger.info({ jobId: job.id, output: path.relative(root, finalOutputPath), cover: path.relative(root, finalCoverPath), qaReport: path.relative(root, reportPath), warningCount: qaReport.warnings.length }, 'Video job passed QA');
+}
+
+async function pumpQueue(): Promise<boolean> {
+  let handled = false;
+  let job: VideoJob | undefined;
+  while ((job = jobs.claimNext())) {
+    handled = true;
+    logger.info({ jobId: job.id, source: job.source_path, attempt: job.attempt_count, maxAttempts: job.max_attempts }, 'Video job started');
+    try {
+      await runJob(job);
+    } catch (error) {
+      const message = (error instanceof Error ? error.message : String(error)).slice(0, 4000);
+      const retryDelayMs = env.QUEUE_RETRY_BASE_MS * 2 ** Math.max(0, job.attempt_count - 1);
+      const outcome = jobs.retryOrFail(job, message, retryDelayMs);
+      if (outcome.retrying) {
+        logger.error({ err: error, jobId: job.id, attempt: job.attempt_count, nextAttemptAt: outcome.nextAttemptAt }, 'Video job failed and was scheduled for retry');
+      } else {
+        logger.error({ err: error, jobId: job.id, attempt: job.attempt_count }, 'Video job exhausted its retry attempts');
+      }
+    }
+  }
+  return handled;
+}
+
+async function runQueueOnce(): Promise<void> {
+  jobs.recoverInterruptedJobs();
+  do {
+    await scanRawDirectory();
+    if (stableFiles.size > 0) await sleep(env.FILE_STABILITY_MS);
+  } while (stableFiles.size > 0);
+  for (;;) {
+    const didWork = await pumpQueue();
+    if (didWork) continue;
+    const next = jobs.nextQueuedAt();
+    if (!next) break;
+    const delay = Date.parse(next) - Date.now();
+    if (delay > 0) await sleep(Math.min(delay, env.QUEUE_POLL_INTERVAL_MS));
+  }
+  logger.info({ jobs: jobs.list() }, 'Queue run finished');
+}
+
+async function watchQueue(): Promise<void> {
+  jobs.recoverInterruptedJobs();
+  await mkdir(rawDirectory, { recursive: true });
+  await mkdir(outputDirectory, { recursive: true });
+  await mkdir(doneDirectory, { recursive: true });
+  await scanRawDirectory();
+  let scanRunning = false;
+  let stopped = false;
+  let debounce: NodeJS.Timeout | undefined;
+  let pumpPromise: Promise<boolean> | undefined;
+  let scanAndPumpPromise: Promise<void> | undefined;
+  const runScanAndPump = async () => {
+    if (scanRunning || stopped) return;
+    scanRunning = true;
+    scanAndPumpPromise = (async () => {
+      try {
+      await scanRawDirectory();
+      pumpPromise ??= pumpQueue().finally(() => { pumpPromise = undefined; });
+      await pumpPromise;
+      } catch (error) {
+        logger.error({ err: error }, 'Automation scan failed');
+      } finally {
+        scanRunning = false;
+      }
+    })();
+    await scanAndPumpPromise;
+  };
+  const watcher: FSWatcher = watch(rawDirectory, { persistent: true }, () => {
+    if (debounce) clearTimeout(debounce);
+    debounce = setTimeout(() => { void runScanAndPump(); }, 500);
+  });
+  watcher.on('error', (error) => logger.error({ err: error }, 'Raw folder watcher error; periodic scans will continue'));
+  const poll = setInterval(() => { void runScanAndPump(); }, env.QUEUE_POLL_INTERVAL_MS);
+  logger.info({ rawDirectory, pollIntervalMs: env.QUEUE_POLL_INTERVAL_MS, maxAttempts: env.QUEUE_MAX_ATTEMPTS }, 'Automation watcher started');
+
+  const shutdown = async (signal: NodeJS.Signals) => {
+    if (stopped) return;
+    stopped = true;
+    logger.info({ signal }, 'Automation watcher stopping after the active job');
+    watcher.close();
+    clearInterval(poll);
+    if (debounce) clearTimeout(debounce);
+    await scanAndPumpPromise;
+    await pumpPromise;
+    database.close();
+    logger.flush();
+  };
+  process.once('SIGINT', () => { void shutdown('SIGINT'); });
+  process.once('SIGTERM', () => { void shutdown('SIGTERM'); });
+}
+
+const mode = process.argv[2] ?? 'watch';
+if (mode === 'status') {
+  console.log(JSON.stringify(jobs.list(), null, 2));
+  database.close();
+} else if (mode === 'run') {
+  await runQueueOnce();
+  database.close();
+} else if (mode === 'retry-failed') {
+  const requeued = jobs.requeueFailed();
+  logger.info({ requeued }, 'Failed video jobs returned to the queue');
+  await runQueueOnce();
+  database.close();
+} else if (mode === 'watch') {
+  await watchQueue();
+} else {
+  database.close();
+  throw new Error(`Unknown automation mode "${mode}". Use watch, run, or status.`);
+}

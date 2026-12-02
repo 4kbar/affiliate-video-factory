@@ -1,0 +1,140 @@
+<!doctype html>
+<html lang="id">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <meta name="color-scheme" content="dark" />
+    <title>Affiliate Video Factory</title>
+    <link rel="stylesheet" href="/styles.css" />
+  </head>
+  <body>
+    <div class="app-shell">
+      <aside class="sidebar">
+        <a class="brand" href="#overview" aria-label="Affiliate Video Factory">
+          <span class="brand-mark"><svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="5" width="18" height="14" rx="3"></rect><path d="m10 9 5 3-5 3z"></path></svg></span>
+          <span><strong>Affiliate Video</strong><small>FACTORY · LOCAL</small></span>
+        </a>
+
+        <div class="workspace-label">WORKSPACE</div>
+        <div class="workspace-switch"><span class="live-dot"></span><span>Production Pipeline</span><span class="chevron">⌄</span></div>
+
+        <nav class="main-nav" aria-label="Navigasi utama">
+          <button class="nav-item active" data-view="overview"><span class="nav-icon">▦</span><span>Batch & Pipeline</span></button>
+          <button class="nav-item" data-view="queue"><span class="nav-icon">◷</span><span>Antrean & Proses</span><span class="nav-count" id="nav-queue-count">0</span></button>
+          <button class="nav-item" data-view="outputs"><span class="nav-icon">▣</span><span>Video Selesai</span><span class="nav-count" id="nav-output-count">0</span></button>
+          <button class="nav-item" data-view="reference"><span class="nav-icon">✦</span><span>Video Referensi</span></button>
+          <button class="nav-item" data-view="activity"><span class="nav-icon">≋</span><span>Aktivitas & QA</span></button>
+        </nav>
+
+        <div class="sidebar-spacer"></div>
+        <div class="worker-card">
+          <div class="worker-card-head"><span class="worker-icon">◉</span><span>LOCAL WORKER</span><span class="status-pill idle" id="sidebar-worker-state">BERHENTI</span></div>
+          <p id="sidebar-worker-text">Watcher belum dijalankan.</p>
+          <button class="button button-small button-outline full-width" id="sidebar-watch-button">Mulai watcher</button>
+          <div class="worker-divider"></div>
+          <div class="service-row"><span>SQLite</span><span class="service-value"><i class="live-dot"></i> Terhubung</span></div>
+          <div class="service-row"><span>Mode</span><span class="service-value">Lokal</span></div>
+        </div>
+        <div class="sidebar-foot"><span class="safe-icon">⌂</span> Media diproses di komputer ini</div>
+      </aside>
+
+      <main class="main-content">
+        <header class="topbar">
+          <div class="breadcrumbs"><span>Affiliate Video Factory</span><b>/</b><strong id="breadcrumb-current">Batch & Pipeline</strong></div>
+          <div class="topbar-right"><span class="local-badge"><i class="live-dot"></i> LOCAL ONLY</span><button class="button button-small button-danger" id="clear-workspace-button" title="Hapus riwayat dan artefak produksi; projects/reference tetap disimpan">Clear</button><span class="topbar-separator"></span><button class="icon-button" id="refresh-button" title="Segarkan data" aria-label="Segarkan">↻</button><div class="profile-avatar">AF</div></div>
+        </header>
+
+        <div class="page-body">
+          <section class="view active" id="view-overview">
+            <section class="hero panel">
+              <div class="hero-copy">
+                <div class="eyebrow"><span class="eyebrow-dot"></span> LOCAL AUTOMATION · REMOTION + FFMPEG</div>
+                <h1>Batch Ingestion <span>&</span> Multi-Render Pipeline</h1>
+                <p>Kelola footage, antrean render, referensi visual, dan hasil produksi dalam satu workspace lokal.</p>
+                <div class="hero-facts"><span><i class="live-dot"></i> Pemrosesan lokal</span><span>SQLite job queue</span><span>QA sebelum masuk Done</span></div>
+              </div>
+              <div class="hero-actions">
+                <button class="button button-primary" id="process-queue-button"><span>▶</span> Proses antrean</button>
+                <button class="button button-outline" id="watch-button"><span>◉</span> <span id="watch-button-label">Mulai watcher</span></button>
+                <span class="action-note" id="worker-note">Pilih watcher untuk memproses file baru otomatis.</span>
+              </div>
+              <div class="hero-glow"></div>
+            </section>
+
+            <section class="stats-grid" aria-label="Ringkasan antrean">
+              <article class="stat-card panel"><div class="stat-head"><span>FILE RAW</span><span class="stat-icon cyan">▣</span></div><div class="stat-value" id="stat-raw">0</div><div class="stat-foot">di folder projects/raw</div></article>
+              <article class="stat-card panel"><div class="stat-head"><span>MENUNGGU / AKTIF</span><span class="stat-icon purple">◷</span></div><div class="stat-value" id="stat-active">0</div><div class="stat-foot">pekerjaan di pipeline</div></article>
+              <article class="stat-card panel"><div class="stat-head"><span>SELESAI QA</span><span class="stat-icon green">✓</span></div><div class="stat-value" id="stat-complete">0</div><div class="stat-foot">tersimpan di projects/done</div></article>
+              <article class="stat-card panel"><div class="stat-head"><span>PERLU PERHATIAN</span><span class="stat-icon amber">!</span></div><div class="stat-value" id="stat-failed">0</div><div class="stat-foot">gagal setelah retry</div></article>
+            </section>
+
+            <div class="dashboard-grid">
+              <div class="left-column">
+                <section class="panel intake-panel">
+                  <div class="panel-heading"><div><div class="section-kicker">01 · INGEST</div><h2>Unggah Video Mentah</h2><p>Tambahkan satu atau beberapa footage ke antrean lokal.</p></div><span class="heading-icon">⇧</span></div>
+                  <div class="drop-zone" id="drop-zone" tabindex="0" role="button" aria-label="Pilih file video">
+                    <div class="upload-icon"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 16V4m0 0L7.5 8.5M12 4l4.5 4.5M5 15v4h14v-4"></path></svg></div>
+                    <strong>Tarik video ke sini</strong><span>atau <button class="text-button" id="choose-files-button">pilih file</button> dari komputer</span>
+                    <small>MOV · MP4 · M4V · MKV · WEBM · AVI</small>
+                    <input id="raw-file-input" type="file" accept="video/*,.mkv,.avi" multiple hidden />
+                  </div>
+                  <div class="upload-progress hidden" id="upload-progress"><div class="progress-label"><span id="upload-progress-label">Mengunggah…</span><span id="upload-progress-value">0%</span></div><div class="progress-track"><span id="upload-progress-bar"></span></div></div>
+                  <div class="list-heading"><span>FILE DI RAW</span><span id="raw-total-label">0 FILE</span></div>
+                  <div class="compact-list" id="raw-file-list"><div class="empty-state small-empty">Belum ada video raw di folder proyek.</div></div>
+                  <div class="panel-footnote"><span>ⓘ</span> File akan masuk antrean setelah selesai disalin dan stabil.</div>
+                </section>
+
+                <section class="panel reference-mini-panel">
+                  <div class="panel-heading"><div><div class="section-kicker">02 · STYLE SOURCE</div><h2>Video Referensi</h2></div><button class="text-button" data-open-view="reference">Kelola <span>↗</span></button></div>
+                  <div class="reference-mini" id="reference-mini-content"><div class="reference-placeholder">Memuat profil referensi…</div></div>
+                </section>
+              </div>
+
+              <div class="right-column">
+                <section class="panel queue-panel">
+                  <div class="panel-heading queue-heading"><div><div class="section-kicker">03 · RENDER QUEUE</div><h2>Monitoring Render Real-Time</h2><p>Status, stage aktif, dan retry job lokal.</p></div><button class="button button-small button-outline" id="queue-refresh-button">↻ Segarkan</button></div>
+                  <div class="queue-toolbar"><span class="queue-live"><i class="live-dot"></i><span id="queue-live-text">Antrean tersinkronisasi</span></span><div class="queue-tools"><button class="text-button" id="retry-failed-button">Retry gagal</button><span class="toolbar-separator"></span><button class="text-button" data-open-view="queue">Lihat semua <span>→</span></button></div></div>
+                  <div class="queue-list" id="queue-preview-list"><div class="empty-state">Belum ada pekerjaan. Unggah video lalu tekan <strong>Proses antrean</strong>.</div></div>
+                  <div class="queue-footer"><span>Worker memproses satu video dalam satu waktu.</span><span id="last-updated-label">Belum diperbarui</span></div>
+                </section>
+
+                <section class="panel output-preview-panel">
+                  <div class="panel-heading"><div><div class="section-kicker">04 · DELIVERY</div><h2>Hasil Terbaru</h2><p>Video yang lolos pemeriksaan kualitas.</p></div><button class="text-button" data-open-view="outputs">Buka library <span>↗</span></button></div>
+                  <div class="recent-output-list" id="recent-output-list"><div class="empty-state small-empty">Belum ada hasil render.</div></div>
+                </section>
+              </div>
+            </div>
+          </section>
+
+          <section class="view" id="view-queue">
+            <div class="view-title-row"><div><div class="section-kicker">PIPELINE CONTROL</div><h1>Antrean & Proses</h1><p>Setiap job melewati analisis, planning, rendering, dan QA sebelum dipindahkan ke Done.</p></div><div class="title-actions"><button class="button button-outline" id="queue-view-refresh">↻ Segarkan</button><button class="button button-primary" id="queue-view-run">▶ Proses antrean</button></div></div>
+            <div class="queue-full-stats" id="queue-full-stats"></div>
+            <section class="panel full-queue-panel"><div class="panel-heading"><div><div class="section-kicker">SQLITE JOB STORE</div><h2>Semua Pekerjaan</h2></div><span class="subtle-label">Terbaru di atas</span></div><div class="table-wrap"><table><thead><tr><th>SUMBER</th><th>STATUS</th><th>STAGE</th><th>RETRY</th><th>OUTPUT / QA</th><th>DIPERBARUI</th></tr></thead><tbody id="full-queue-body"><tr><td colspan="6" class="table-empty">Memuat antrean…</td></tr></tbody></table></div></section>
+          </section>
+
+          <section class="view" id="view-outputs">
+            <div class="view-title-row"><div><div class="section-kicker">DELIVERY LIBRARY</div><h1>Video Selesai</h1><p>Preview dan buka hasil yang sudah melewati QA.</p></div><label class="search-field"><span>⌕</span><input id="output-search" type="search" placeholder="Cari nama file…" /></label></div>
+            <div class="output-grid" id="output-grid"><div class="empty-state">Belum ada video selesai.</div></div>
+          </section>
+
+          <section class="view" id="view-reference">
+            <div class="view-title-row"><div><div class="section-kicker">STYLE PROFILE</div><h1>Video Referensi</h1><p>Profil yang dipakai editing planner sebagai panduan visual dan subtitle.</p></div><button class="button button-outline" id="reference-extract-button">⟳ Ekstrak ulang aset</button></div>
+            <div class="reference-detail-grid"><section class="panel reference-player-panel"><div class="panel-heading"><div><div class="section-kicker">CURRENT REFERENCE</div><h2 id="reference-file-name">Memuat…</h2></div><span class="status-pill" id="reference-profile-status">CHECKING</span></div><div class="reference-video-wrap" id="reference-video-wrap"><div class="video-placeholder">Video referensi belum tersedia</div></div><div class="reference-meta" id="reference-meta"></div></section><section class="panel reference-style-panel"><div class="section-kicker">PROFILE GUIDANCE</div><h2>Gaya yang dikenali</h2><p class="style-guidance" id="reference-guidance">Memuat profil…</p><div class="style-specs" id="reference-specs"></div><div class="notice-box"><span>ⓘ</span><div><strong>Fitur yang tersedia</strong><p>Ekstraksi aset membaca metadata, frame sampel, dan audio lokal. Profil vision tidak dibuat otomatis; gunakan profil yang sudah tersimpan.</p></div></div><div class="reference-extract-status" id="reference-extract-status"></div></section></div>
+          </section>
+
+          <section class="view" id="view-activity">
+            <div class="view-title-row"><div><div class="section-kicker">OBSERVABILITY</div><h1>Aktivitas & QA</h1><p>Log worker lokal dan ringkasan hasil QA.</p></div><button class="button button-outline" id="activity-refresh">↻ Muat log</button></div>
+            <section class="panel activity-panel"><div class="panel-heading"><div><div class="section-kicker">STRUCTURED LOG STREAM</div><h2>Aktivitas terbaru</h2></div><span class="subtle-label">Pino · logs/affiliate-video-factory.jsonl</span></div><div class="activity-list" id="activity-list"><div class="empty-state">Memuat log…</div></div></section>
+            <section class="panel qa-panel"><div class="panel-heading"><div><div class="section-kicker">LATEST QUALITY REPORT</div><h2>Hasil pemeriksaan</h2></div></div><div id="latest-qa-content" class="qa-content"><div class="empty-state small-empty">Belum ada laporan QA.</div></div></section>
+          </section>
+
+          <footer class="page-footer"><span>Affiliate Video Factory <b>·</b> Local-first workspace</span><span id="footer-time">—</span></footer>
+        </div>
+      </main>
+    </div>
+
+    <dialog id="video-dialog" class="video-dialog"><form method="dialog"><button class="dialog-close" aria-label="Tutup">×</button></form><video id="dialog-video" controls playsinline></video><div class="dialog-caption" id="dialog-caption"></div></dialog>
+    <div class="toast-stack" id="toast-stack" aria-live="polite"></div>
+    <script type="module" src="/app.js"></script>
+  </body>
+</html>

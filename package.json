@@ -1,0 +1,43 @@
+{
+  "name": "affiliate-video-factory",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Local-first affiliate video production foundation",
+  "type": "module",
+  "engines": { "node": ">=24 <25" },
+  "scripts": {
+    "dev": "remotion studio remotion/src/index.ts",
+    "build": "remotion bundle remotion/src/index.ts",
+    "test": "vitest run",
+    "render": "remotion render remotion/src/index.ts AffiliateProductVideo output/affiliate-product-video.mp4 --props=templates/sample-video.json",
+    "render:reference-test": "remotion render remotion/src/index.ts AffiliateProductVideo projects/done/IMG_3536-reference-test.mp4 --props=templates/reference-test.json --public-dir=projects/raw",
+    "db:init": "tsx src/storage/init-db.ts",
+    "analyze:reference": "tsx src/orchestrator/analyze-reference.ts",
+    "setup:footage-analyzer": "powershell -NoProfile -ExecutionPolicy Bypass -File scripts/setup-footage-analyzer.ps1",
+    "analyze:footage": "tsx src/orchestrator/analyze-footage.ts",
+    "plan:edit": "tsx src/orchestrator/plan-edit.ts",
+    "render:planned": "tsx src/orchestrator/render-footage.ts",
+    "render:planned:audio": "tsx src/orchestrator/render-footage.ts --audio-only",
+    "watch": "tsx src/orchestrator/automation.ts watch",
+    "queue:run": "tsx src/orchestrator/automation.ts run",
+    "queue:status": "tsx src/orchestrator/automation.ts status",
+    "queue:retry-failed": "tsx src/orchestrator/automation.ts retry-failed",
+    "ui": "tsx src/ui/server.ts",
+    "typecheck": "tsc --noEmit"
+  },
+  "dependencies": {
+    "@remotion/cli": "4.0.409",
+    "@remotion/renderer": "4.0.409",
+    "pino": "9.14.0",
+    "remotion": "4.0.409",
+    "zod": "4.1.12"
+  },
+  "devDependencies": {
+    "@types/node": "24.10.0",
+    "@types/react": "19.2.7",
+    "@types/react-dom": "19.2.3",
+    "tsx": "4.20.6",
+    "typescript": "5.9.3",
+    "vitest": "3.2.4"
+  }
+}

@@ -1,0 +1,322 @@
+const state = { snapshot: null, activeView: 'overview', outputQuery: '', busy: new Set() };
+const byId = (id) => document.getElementById(id);
+const esc = (value) => String(value ?? '').replace(/[&<>"']/g, (character) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[character]);
+const bytes = (value) => {
+  if (!Number.isFinite(value)) return '—';
+  if (value < 1024) return `${value} B`;
+  const units = ['KB', 'MB', 'GB', 'TB'];
+  let size = value / 1024;
+  let unit = 0;
+  while (size >= 1024 && unit < units.length - 1) { size /= 1024; unit += 1; }
+  return `${size.toFixed(size >= 100 ? 0 : 1)} ${units[unit]}`;
+};
+const timeAgo = (value) => {
+  if (!value) return '—';
+  const seconds = Math.max(0, Math.floor((Date.now() - new Date(value).getTime()) / 1000));
+  if (seconds < 60) return `${seconds} dtk lalu`;
+  if (seconds < 3600) return `${Math.floor(seconds / 60)} mnt lalu`;
+  if (seconds < 86400) return `${Math.floor(seconds / 3600)} jam lalu`;
+  return new Date(value).toLocaleDateString('id-ID');
+};
+const statusLabel = (status) => ({ queued: 'MENUNGGU', rendering: 'AKTIF', completed: 'QA LULUS', failed: 'GAGAL' })[status] ?? status ?? '—';
+const stageLabel = (stage) => ({
+  queued: 'Siap diantrekan', claimed: 'Job dimulai', analyzing: 'Analisis footage', planning: 'Menyusun editing plan',
+  rendering: 'Rendering video', qa: 'Pemeriksaan QA', 'retry-wait': 'Menunggu retry', 'recovered-after-restart': 'Dipulihkan setelah restart',
+  completed: 'Selesai', failed: 'Gagal', 'manual-retry': 'Retry manual',
+})[stage] ?? stage ?? '—';
+
+async function api(path, options = {}) {
+  const response = await fetch(path, { cache: 'no-store', ...options });
+  const payload = await response.json().catch(() => ({}));
+  if (!response.ok) throw new Error(payload.error || `Request gagal (${response.status}).`);
+  return payload;
+}
+
+function toast(message, type = '') {
+  const item = document.createElement('div');
+  item.className = `toast ${type}`;
+  item.textContent = message;
+  byId('toast-stack').append(item);
+  setTimeout(() => item.remove(), 4500);
+}
+
+function setBusy(key, busy) {
+  if (busy) state.busy.add(key);
+  else state.busy.delete(key);
+  updateButtons();
+}
+
+function updateButtons() {
+  const watcher = Boolean(state.snapshot?.watcherRunning);
+  const queueWorker = Boolean(state.snapshot?.queueWorkerRunning);
+  const referenceWorker = Boolean(state.snapshot?.referenceWorkerRunning);
+  const watchLabel = watcher ? 'Hentikan watcher' : 'Mulai watcher';
+  byId('watch-button-label').textContent = watchLabel;
+  byId('watch-button').classList.toggle('button-primary', !watcher);
+  byId('watch-button').classList.toggle('button-outline', watcher);
+  byId('sidebar-watch-button').textContent = watcher ? 'Hentikan watcher' : 'Mulai watcher';
+  byId('sidebar-worker-state').textContent = watcher ? 'BERJALAN' : queueWorker ? 'MEMPROSES' : 'BERHENTI';
+  byId('sidebar-worker-state').className = `status-pill ${watcher || queueWorker ? 'running' : 'idle'}`;
+  byId('sidebar-worker-text').textContent = watcher ? 'File baru akan diproses otomatis.' : queueWorker ? 'Worker sedang memproses antrean.' : 'Watcher belum dijalankan.';
+  byId('worker-note').textContent = watcher ? 'Watcher aktif memantau folder raw.' : 'Pilih watcher untuk memproses file baru otomatis.';
+  byId('process-queue-button').disabled = watcher || queueWorker || state.busy.has('queue');
+  byId('queue-view-run').disabled = watcher || queueWorker || state.busy.has('queue');
+  byId('watch-button').disabled = queueWorker || state.busy.has('watch');
+  byId('sidebar-watch-button').disabled = queueWorker || state.busy.has('watch');
+  byId('clear-workspace-button').disabled = watcher || queueWorker || referenceWorker || state.busy.has('clear');
+  byId('clear-workspace-button').title = watcher || queueWorker || referenceWorker
+    ? 'Hentikan watcher dan tunggu worker selesai sebelum mengosongkan workspace.'
+    : 'Hapus riwayat dan artefak produksi; projects/reference tetap disimpan.';
+  byId('queue-live-text').textContent = watcher ? 'Watcher berjalan · antrean live' : queueWorker ? 'Worker memproses antrean' : 'Antrean tersinkronisasi';
+  byId('queue-live-text').previousElementSibling?.classList.toggle('pulse-dot', watcher || queueWorker);
+}
+
+function renderRawFiles(files = []) {
+  byId('stat-raw').textContent = String(files.length);
+  byId('raw-total-label').textContent = `${files.length} FILE`;
+  if (!files.length) {
+    byId('raw-file-list').innerHTML = '<div class="empty-state small-empty">Belum ada video raw di folder proyek.</div>';
+    return;
+  }
+  byId('raw-file-list').innerHTML = files.map((file) => `
+    <div class="raw-row">
+      <span class="file-type-icon">${esc(file.name.split('.').at(-1)?.toUpperCase().slice(0, 4))}</span>
+      <div class="row-main"><div class="row-title" title="${esc(file.name)}">${esc(file.name)}</div><div class="row-subtitle">${bytes(file.sizeBytes)} · ${timeAgo(file.modifiedAt)}</div></div>
+      <div class="row-end"><span class="mini-status ${esc(file.status)}">${esc(file.status === 'new' ? 'RAW' : statusLabel(file.status))}</span></div>
+    </div>`).join('');
+}
+
+function jobMarkup(job) {
+  const source = String(job.source_path ?? 'Raw video');
+  const outputName = String(job.output_path ?? '').split('/').at(-1);
+  return `<article class="job-card status-${esc(job.status)}">
+    <div class="job-top"><span class="job-source-icon">▣</span><div class="job-ident"><div class="job-title" title="${esc(source)}">${esc(source.split('/').at(-1))}</div><div class="job-meta">${esc(statusLabel(job.status))} · percobaan ${Number(job.attempt_count)}/${Number(job.max_attempts)}</div></div><span class="status-pill ${job.status === 'completed' ? 'running' : job.status === 'failed' ? 'failed' : job.status === 'rendering' ? 'running' : 'idle'}">${esc(statusLabel(job.status))}</span></div>
+    <div class="job-bottom"><span class="job-stage"><i class="stage-dot"></i>${esc(stageLabel(job.stage))}</span><span class="job-right">${job.output_path ? `<a class="job-output-link" href="/media/output/${encodeURIComponent(outputName)}" target="_blank">Buka hasil ↗</a>` : job.error_message ? `<span title="${esc(job.error_message)}">${esc(job.error_message.slice(0, 42))}${job.error_message.length > 42 ? '…' : ''}</span>` : 'Sedang diproses'}</span></div>
+  </article>`;
+}
+
+function renderJobs(jobs = []) {
+  const counts = state.snapshot?.counts ?? { queued: 0, active: 0, completed: 0, failed: 0 };
+  byId('stat-active').textContent = String(counts.queued + counts.active);
+  byId('stat-complete').textContent = String(counts.completed);
+  byId('stat-failed').textContent = String(counts.failed);
+  byId('nav-queue-count').textContent = String(counts.queued + counts.active);
+  const recent = jobs.slice(0, 4);
+  byId('queue-preview-list').innerHTML = recent.length ? recent.map(jobMarkup).join('') : '<div class="empty-state">Belum ada pekerjaan. Unggah video lalu tekan <strong>Proses antrean</strong>.</div>';
+  byId('full-queue-body').innerHTML = jobs.length ? jobs.map((job) => {
+    const outputName = String(job.output_path ?? '').split('/').at(-1);
+    return `<tr><td title="${esc(job.source_path)}">${esc(String(job.source_path ?? '').split('/').at(-1))}</td><td><span class="mini-status ${esc(job.status)}">${esc(statusLabel(job.status))}</span></td><td>${esc(stageLabel(job.stage))}</td><td>${Number(job.attempt_count)}/${Number(job.max_attempts)}</td><td>${outputName ? `<a class="job-output-link" href="/media/output/${encodeURIComponent(outputName)}" target="_blank">MP4 ↗</a>` : job.qa_report_path ? 'QA tersimpan' : '—'}</td><td>${timeAgo(job.updated_at)}</td></tr>`;
+  }).join('') : '<tr><td colspan="6" class="table-empty">Antrean masih kosong.</td></tr>';
+  byId('queue-full-stats').innerHTML = [
+    ['MENUNGGU', counts.queued], ['SEDANG DIPROSES', counts.active], ['QA LULUS', counts.completed], ['GAGAL', counts.failed],
+  ].map(([label, count]) => `<div class="queue-full-stat"><span>${label}</span><strong>${count}</strong></div>`).join('');
+  const retryButton = byId('retry-failed-button');
+  retryButton.disabled = counts.failed === 0 || state.busy.has('retry') || state.snapshot?.watcherRunning;
+  byId('nav-output-count').textContent = String(state.snapshot?.outputs?.length ?? 0);
+}
+
+function outputMarkup(output) {
+  const qaBadge = output.qaPassed ? '<span class="pass-check">✓ QA</span>' : '<span class="output-details">Belum QA</span>';
+  return `<div class="recent-output-row"><button class="output-play" data-play-output="${esc(output.name)}" aria-label="Preview video">▶</button><div class="row-main"><div class="output-name" title="${esc(output.name)}">${esc(output.name)}</div><div class="output-details">${bytes(output.sizeBytes)} · ${timeAgo(output.modifiedAt)}</div></div>${qaBadge}</div>`;
+}
+
+function renderOutputs(outputs = []) {
+  byId('nav-output-count').textContent = String(outputs.length);
+  const filtered = outputs.filter((output) => output.name.toLowerCase().includes(state.outputQuery));
+  byId('recent-output-list').innerHTML = outputs.length ? outputs.slice(0, 3).map(outputMarkup).join('') : '<div class="empty-state small-empty">Belum ada hasil render.</div>';
+  byId('output-grid').innerHTML = filtered.length ? filtered.map((output) => `
+    <article class="output-card"><div class="output-card-top">${output.coverName ? `<img class="output-cover" src="/media/output/${encodeURIComponent(output.coverName)}" alt="Cover ${esc(output.name)}" loading="lazy">` : '<span class="film-glyph">▶</span>'}</div><div class="output-card-body"><div class="output-card-title" title="${esc(output.name)}">${esc(output.name)}</div><div class="output-card-meta"><span>${bytes(output.sizeBytes)}</span><span>${output.qaPassed ? '✓ QA lulus' : 'Belum QA'}</span></div><div class="output-card-actions"><button class="button button-outline button-small" data-play-output="${esc(output.name)}">▶ Preview</button><a class="button button-primary button-small" href="/media/output/${encodeURIComponent(output.name)}" download="${esc(output.name)}">Unduh</a>${output.coverName ? `<a class="button button-outline button-small" href="/media/output/${encodeURIComponent(output.coverName)}" download="${esc(output.coverName)}">Cover</a>` : ''}</div></div></article>`).join('') : '<div class="empty-state">Tidak ada video yang cocok.</div>';
+  document.querySelectorAll('[data-play-output]').forEach((button) => button.addEventListener('click', () => openVideo(`/media/output/${encodeURIComponent(button.dataset.playOutput)}`, button.dataset.playOutput)));
+}
+
+function renderReference(reference) {
+  const mini = byId('reference-mini-content');
+  const name = reference.sourcePath?.split('/').at(-1) ?? 'Belum ada referensi';
+  if (reference.sourceExists) {
+    mini.innerHTML = `<div class="reference-mini-card"><div class="reference-mini-preview"><video src="/media/reference" muted playsinline preload="metadata"></video></div><div class="reference-mini-info"><strong title="${esc(name)}">${esc(name)}</strong><span>${reference.durationSeconds ? `${Number(reference.durationSeconds).toFixed(1)} dtk` : 'Video terdaftar'}</span><span class="reference-state">${reference.profileAvailable ? '✓ Profil gaya tersedia' : 'Profil belum dibuat'}</span></div></div>`;
+  } else {
+    mini.innerHTML = '<div class="empty-state small-empty">Video referensi belum ditemukan.</div>';
+  }
+  byId('reference-file-name').textContent = name;
+  const profileStatus = byId('reference-profile-status');
+  profileStatus.textContent = reference.profileAvailable ? 'PROFIL TERSEDIA' : 'BELUM ADA PROFIL';
+  profileStatus.className = `status-pill ${reference.profileAvailable ? 'running' : 'failed'}`;
+  byId('reference-guidance').textContent = reference.styleSummary ?? 'Profil style belum tersedia. Analisis referensi melalui pipeline terlebih dahulu.';
+  byId('reference-meta').innerHTML = [
+    reference.durationSeconds ? `Durasi ${Number(reference.durationSeconds).toFixed(1)} dtk` : null,
+    reference.hash ? `SHA ${String(reference.hash).slice(0, 10)}…` : null,
+    reference.profileAvailable ? 'Profil lokal' : null,
+  ].filter(Boolean).map((value) => `<span class="meta-chip">${esc(value)}</span>`).join('');
+  byId('reference-specs').innerHTML = [
+    ['Subtitle', reference.captionStyle], ['Judul pembuka', reference.titleStyle],
+  ].filter(([, value]) => value).map(([label, value]) => `<div class="style-spec"><span>${esc(label)}</span><strong>${esc(value)}</strong></div>`).join('') || '<div class="style-spec"><span>Style profile</span><strong>Belum tersedia</strong></div>';
+  byId('reference-video-wrap').innerHTML = reference.sourceExists ? '<video src="/media/reference" controls playsinline preload="metadata"></video>' : '<div class="video-placeholder">Video referensi belum tersedia</div>';
+  byId('reference-extract-button').disabled = !reference.sourceExists || state.snapshot?.referenceWorkerRunning || state.busy.has('reference');
+  byId('reference-extract-button').textContent = state.snapshot?.referenceWorkerRunning ? '⏳ Mengekstrak aset…' : '⟳ Ekstrak ulang aset';
+  byId('reference-extract-status').textContent = state.snapshot?.referenceWorkerRunning ? 'Ekstraksi sedang berjalan. Profil vision tidak berubah.' : 'Ekstraksi aset tidak mengubah atau membuat ulang profil vision.';
+}
+
+function renderActivity(items = []) {
+  const unique = new Map();
+  for (const item of items) {
+    const key = `${item.timestamp}-${item.message}`;
+    if (!unique.has(key)) unique.set(key, item);
+  }
+  const rows = [...unique.values()].slice(0, 100);
+  byId('activity-list').innerHTML = rows.length ? rows.map((item) => `<div class="activity-row"><span class="activity-time">${item.timestamp ? new Date(item.timestamp).toLocaleTimeString('id-ID') : '—'}</span><span class="activity-level ${esc(item.level)}">${esc(item.level)}</span><span class="activity-message">${esc(item.message)}</span></div>`).join('') : '<div class="empty-state">Belum ada aktivitas.</div>';
+}
+
+async function renderLatestQa(jobs = []) {
+  const candidate = jobs.find((job) => job.status === 'completed' && job.qa_report_path);
+  if (!candidate) {
+    byId('latest-qa-content').innerHTML = '<div class="empty-state small-empty">Belum ada laporan QA.</div>';
+    return;
+  }
+  try {
+    const report = await api(`/api/qa/${encodeURIComponent(candidate.id)}`);
+    const checks = report.checks ?? [];
+    byId('latest-qa-content').innerHTML = `<div class="qa-summary">${report.passed ? '✓ Semua pemeriksaan lulus' : '! Ada pemeriksaan yang gagal'} · ${esc(report.outputPath)}</div>${checks.map((check) => `<div class="qa-check-row"><span>${esc(check.name)}</span><span class="${check.passed ? 'ok' : 'not-ok'}">${check.passed ? '✓' : '✕'} ${esc(check.actual)}</span></div>`).join('')}${(report.warnings ?? []).map((warning) => `<div class="qa-check-row"><span>Perhatian</span><span>${esc(warning)}</span></div>`).join('')}`;
+  } catch {
+    byId('latest-qa-content').innerHTML = '<div class="empty-state small-empty">Laporan QA terakhir tidak tersedia.</div>';
+  }
+}
+
+async function refreshDashboard() {
+  try {
+    const [snapshot, activity] = await Promise.all([api('/api/status'), api('/api/activity')]);
+    state.snapshot = snapshot;
+    renderRawFiles(snapshot.rawFiles);
+    renderJobs(snapshot.jobs);
+    renderOutputs(snapshot.outputs);
+    renderReference(snapshot.reference);
+    renderActivity(activity);
+    await renderLatestQa(snapshot.jobs);
+    updateButtons();
+    byId('last-updated-label').textContent = `Update ${new Date(snapshot.updatedAt).toLocaleTimeString('id-ID')}`;
+    byId('footer-time').textContent = `Diperbarui ${new Date(snapshot.updatedAt).toLocaleTimeString('id-ID')}`;
+  } catch (error) {
+    byId('queue-live-text').textContent = 'Dashboard kehilangan koneksi ke server lokal';
+    toast(error.message, 'error');
+  }
+}
+
+function openVideo(src, caption) {
+  const dialog = byId('video-dialog');
+  const video = byId('dialog-video');
+  video.src = src;
+  byId('dialog-caption').textContent = caption;
+  dialog.showModal();
+  video.play().catch(() => undefined);
+}
+
+async function toggleWatcher() {
+  const currentlyRunning = Boolean(state.snapshot?.watcherRunning);
+  setBusy('watch', true);
+  try {
+    await api(`/api/pipeline/watch/${currentlyRunning ? 'stop' : 'start'}`, { method: 'POST' });
+    toast(currentlyRunning ? 'Watcher dihentikan.' : 'Watcher berjalan dan memantau projects/raw.', 'success');
+    await refreshDashboard();
+  } catch (error) { toast(error.message, 'error'); }
+  finally { setBusy('watch', false); }
+}
+
+async function runQueue(retry = false) {
+  setBusy(retry ? 'retry' : 'queue', true);
+  try {
+    await api(retry ? '/api/queue/retry-failed' : '/api/queue/run', { method: 'POST' });
+    toast(retry ? 'Job gagal dimasukkan kembali ke antrean.' : 'Antrean mulai diproses.', 'success');
+    await refreshDashboard();
+  } catch (error) { toast(error.message, 'error'); }
+  finally { setBusy(retry ? 'retry' : 'queue', false); }
+}
+
+async function clearWorkspace() {
+  const confirmed = window.confirm(
+    'Kosongkan workspace produksi? Riwayat job, log, video raw/done, hasil QA, editing plan, footage analysis, dan semua isi output akan dihapus. Isi projects/reference akan dipertahankan.'
+  );
+  if (!confirmed) return;
+  setBusy('clear', true);
+  try {
+    await api('/api/workspace/clear', { method: 'POST' });
+    toast('Riwayat dan artefak produksi sudah dibersihkan. Data projects/reference tetap tersimpan.', 'success');
+    await refreshDashboard();
+  } catch (error) { toast(error.message, 'error'); }
+  finally { setBusy('clear', false); }
+}
+
+async function uploadFiles(files) {
+  const selected = [...files];
+  if (!selected.length) return;
+  const progress = byId('upload-progress');
+  progress.classList.remove('hidden');
+  const bar = byId('upload-progress-bar');
+  let uploadedBytes = 0;
+  const totalBytes = selected.reduce((sum, file) => sum + file.size, 0);
+  try {
+    for (let index = 0; index < selected.length; index += 1) {
+      const file = selected[index];
+      byId('upload-progress-label').textContent = `Mengunggah ${index + 1}/${selected.length}: ${file.name}`;
+      const response = await fetch(`/api/upload/raw?name=${encodeURIComponent(file.name)}`, { method: 'POST', headers: { 'Content-Type': 'application/octet-stream' }, body: file });
+      const payload = await response.json().catch(() => ({}));
+      if (!response.ok) throw new Error(payload.error || `Gagal mengunggah ${file.name}.`);
+      uploadedBytes += file.size;
+      const percentage = totalBytes ? Math.round((uploadedBytes / totalBytes) * 100) : Math.round(((index + 1) / selected.length) * 100);
+      bar.style.width = `${percentage}%`;
+      byId('upload-progress-value').textContent = `${percentage}%`;
+    }
+    toast(`${selected.length} video ditambahkan ke projects/raw.`, 'success');
+    await refreshDashboard();
+  } catch (error) {
+    toast(error.message, 'error');
+    await refreshDashboard();
+  } finally {
+    setTimeout(() => progress.classList.add('hidden'), 800);
+    byId('raw-file-input').value = '';
+  }
+}
+
+function showView(name) {
+  state.activeView = name;
+  document.querySelectorAll('.view').forEach((view) => view.classList.toggle('active', view.id === `view-${name}`));
+  document.querySelectorAll('.nav-item').forEach((item) => item.classList.toggle('active', item.dataset.view === name));
+  const labels = { overview: 'Batch & Pipeline', queue: 'Antrean & Proses', outputs: 'Video Selesai', reference: 'Video Referensi', activity: 'Aktivitas & QA' };
+  byId('breadcrumb-current').textContent = labels[name] ?? name;
+}
+
+byId('choose-files-button').addEventListener('click', (event) => { event.stopPropagation(); byId('raw-file-input').click(); });
+byId('drop-zone').addEventListener('click', (event) => { if (event.target.id !== 'choose-files-button') byId('raw-file-input').click(); });
+byId('drop-zone').addEventListener('keydown', (event) => { if (event.key === 'Enter' || event.key === ' ') byId('raw-file-input').click(); });
+byId('raw-file-input').addEventListener('change', (event) => uploadFiles(event.target.files));
+byId('drop-zone').addEventListener('dragover', (event) => { event.preventDefault(); byId('drop-zone').classList.add('dragover'); });
+byId('drop-zone').addEventListener('dragleave', () => byId('drop-zone').classList.remove('dragover'));
+byId('drop-zone').addEventListener('drop', (event) => { event.preventDefault(); byId('drop-zone').classList.remove('dragover'); uploadFiles(event.dataTransfer.files); });
+byId('watch-button').addEventListener('click', toggleWatcher);
+byId('sidebar-watch-button').addEventListener('click', toggleWatcher);
+byId('process-queue-button').addEventListener('click', () => runQueue(false));
+byId('queue-view-run').addEventListener('click', () => runQueue(false));
+byId('retry-failed-button').addEventListener('click', () => runQueue(true));
+byId('queue-refresh-button').addEventListener('click', refreshDashboard);
+byId('queue-view-refresh').addEventListener('click', refreshDashboard);
+byId('refresh-button').addEventListener('click', refreshDashboard);
+byId('clear-workspace-button').addEventListener('click', clearWorkspace);
+byId('activity-refresh').addEventListener('click', refreshDashboard);
+byId('output-search').addEventListener('input', (event) => { state.outputQuery = event.target.value.trim().toLowerCase(); renderOutputs(state.snapshot?.outputs ?? []); });
+byId('reference-extract-button').addEventListener('click', async () => {
+  setBusy('reference', true);
+  try {
+    await api('/api/reference/extract-assets', { method: 'POST' });
+    toast('Ekstraksi metadata, frame, dan audio referensi dimulai.', 'success');
+    await refreshDashboard();
+  } catch (error) { toast(error.message, 'error'); }
+  finally { setBusy('reference', false); }
+});
+document.querySelectorAll('.nav-item').forEach((item) => item.addEventListener('click', () => showView(item.dataset.view)));
+document.querySelectorAll('[data-open-view]').forEach((item) => item.addEventListener('click', () => showView(item.dataset.openView)));
+document.addEventListener('click', (event) => {
+  const button = event.target.closest('[data-play-output]');
+  if (button && !button.classList.contains('output-play')) openVideo(`/media/output/${encodeURIComponent(button.dataset.playOutput)}`, button.dataset.playOutput);
+});
+byId('video-dialog').addEventListener('close', () => { byId('dialog-video').pause(); byId('dialog-video').removeAttribute('src'); });
+
+await refreshDashboard();
+setInterval(refreshDashboard, 3000);
