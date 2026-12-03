@@ -94,30 +94,6 @@ function inferProductTitle(analysis: FootageAnalysis): string {
   return categories.find(([pattern]) => pattern.test(transcript))?.[1] ?? 'PRODUK';
 }
 
-function chooseCoverTime(analysis: FootageAnalysis, start: number, end: number, productTitle: string): number {
-  const samples = (analysis.visualSamples ?? []).filter((sample) => sample.timeSeconds >= start && sample.timeSeconds <= end);
-  if (samples.length === 0) return Number(Math.max(0, (end - start) / 2).toFixed(3));
-  const signals = productTitle === 'HOLDER HP MOBIL'
-    ? /holder|hodor|hoder|hape|handphone|\bhp\b/i
-    : productTitle === 'TABLET TULIS LCD'
-      ? /tablet|lcd|tulis|stylus/i
-      : new RegExp(productTitle.replace(/[.*+?^${}()|[\]\\]/g, '\\$&').replace(/\\s+/g, '|'), 'i');
-  const ranked = samples.map((sample) => {
-    const relevantSegments = analysis.transcription.segments.filter((segment) => {
-      const nearSpeech = sample.timeSeconds >= segment.start - 2.5 && sample.timeSeconds <= segment.end + 2.5;
-      return nearSpeech && signals.test(segment.text);
-    });
-    const speechScore = relevantSegments.length;
-    const mentionCenterDistance = relevantSegments.length
-      ? Math.min(...relevantSegments.map((segment) => Math.abs(sample.timeSeconds - ((segment.start + segment.end) / 2))))
-      : Number.POSITIVE_INFINITY;
-    const middleDistance = Math.abs(sample.timeSeconds - (start + end) / 2);
-    return { time: sample.timeSeconds - start, score: speechScore, mentionCenterDistance, middleDistance };
-  });
-  ranked.sort((a, b) => b.score - a.score || a.mentionCenterDistance - b.mentionCenterDistance || a.middleDistance - b.middleDistance);
-  return Number(Math.max(0, ranked[0]!.time).toFixed(3));
-}
-
 async function createEditingPlan(slug: string) {
   const footagePath = resolve('projects/footage_analysis', slug, 'footage_analysis.json');
   const referencePath = resolve('projects/reference/analysis/reference_profile.json');
@@ -127,7 +103,6 @@ async function createEditingPlan(slug: string) {
   const end = footage.trimRecommendation.endSeconds;
   const duration = footage.trimRecommendation.durationSeconds;
   const productTitle = inferProductTitle(footage);
-  const coverTimeSeconds = chooseCoverTime(footage, start, end, productTitle);
   const reviewedScenes = footage.sceneReview?.scenes ?? [];
   const sourceScenes = reviewedScenes.length > 0
     ? reviewedScenes
@@ -191,13 +166,12 @@ async function createEditingPlan(slug: string) {
       scenes,
     },
     productTitle,
-    coverTimeSeconds,
     subtitles: {
       language: footage.transcription.language,
       referenceStyle: `${reference.textStyle.spokenCaptions.fontStyle}; ${reference.textStyle.spokenCaptions.fill} uppercase text with ${reference.textStyle.spokenCaptions.outline}; no background box`,
       placement: reference.textStyle.spokenCaptions.placement,
       entries: buildCaptions(footage),
-      holdUntilReviewed: true,
+      holdUntilReviewed: false,
     },
     colorGrade: {
       referenceGuidance: reference.visualStyle.colorGrade.matchGuidance,
@@ -218,7 +192,7 @@ async function createEditingPlan(slug: string) {
     constraints: [
       'Keep the raw video read-only; render from the recommended source range.',
       'The reference demonstrates a phone gimbal while the raw clip demonstrates an LCD writing tablet; transfer only visual style and pacing, never reference product content.',
-      'Captions overlapping low-confidence transcript phrases must remain blocked until reviewed.',
+      'Render all word-timed captions; preserve low-confidence notes for manual review.',
       'Scene boundaries describe demonstration beats within one continuous shot; do not add cuts at those boundaries.',
     ],
   };
@@ -239,6 +213,6 @@ logger.info({
   durationSeconds: plan.timeline.durationSeconds,
   plannedScenes: plan.timeline.scenes.length,
   subtitleCards: plan.subtitles.entries.length,
-  heldSubtitleCards: plan.subtitles.entries.filter((entry) => entry.needsManualReview).length,
+  subtitleCardsForReview: plan.subtitles.entries.filter((entry) => entry.needsManualReview).length,
   gainDb: plan.audio.gainDb,
 }, 'Editing plan created and validated');

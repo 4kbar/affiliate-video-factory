@@ -57,13 +57,14 @@ export async function analyzeReferenceAssets(input: string): Promise<ReferenceAs
   if (!Number.isFinite(durationSeconds) || durationSeconds <= 0) throw new Error('Could not read reference duration');
 
   const frameTimes: number[] = [];
-  for (let time = 0; time < durationSeconds; time += 10) frameTimes.push(time);
+  const lastSafeSampleSeconds = Math.max(0, durationSeconds - 0.5);
+  for (let time = 0; time <= lastSafeSampleSeconds; time += 10) frameTimes.push(time);
   const sampledFrames: ReferenceAssets['extracted']['sampledFrames'] = [];
   for (const timeSeconds of frameTimes) {
     const framePath = join(frameDirectory, `frame-${String(timeSeconds).padStart(3, '0')}s.jpg`);
     await runText(ffmpegPath, [
       '-y', '-hide_banner', '-loglevel', 'error', '-ss', String(timeSeconds), '-i', sourcePath,
-      '-map', '0:v:0', '-frames:v', '1', '-vf', 'scale=540:-2', '-q:v', '2', '-update', '1', framePath,
+      '-map', '0:v:0', '-frames:v', '1', '-vf', 'scale=540:-2:out_range=pc,format=yuvj420p', '-q:v', '2', '-update', '1', framePath,
     ]);
     sampledFrames.push({ timeSeconds, path: relative(process.cwd(), framePath).replaceAll('\\', '/') });
   }

@@ -114,11 +114,12 @@ async function analyzeOne(inputPath: string, env: ReturnType<typeof loadEnv>, ou
   ]);
 
   const frameSamples: Array<{ timeSeconds: number; path: string }> = [];
-  for (let timeSeconds = 0; timeSeconds < durationSeconds; timeSeconds += 2) {
+  const lastSafeSampleSeconds = Math.max(0, durationSeconds - 0.5);
+  for (let timeSeconds = 0; timeSeconds <= lastSafeSampleSeconds; timeSeconds += 2) {
     const framePath = join(frameDirectory, `frame-${String(timeSeconds).padStart(3, '0')}s.jpg`);
     await runText(ffmpeg, [
       '-y', '-hide_banner', '-loglevel', 'error', '-ss', String(timeSeconds), '-i', sourcePath,
-      '-map', `0:${video.index}`, '-frames:v', '1', '-vf', 'scale=540:-2', '-q:v', '2', '-update', '1', framePath,
+      '-map', `0:${video.index}`, '-frames:v', '1', '-vf', 'scale=540:-2:out_range=pc,format=yuvj420p', '-q:v', '2', '-update', '1', framePath,
     ]);
     frameSamples.push({ timeSeconds, path: relative(projectRoot, framePath).replaceAll('\\', '/') });
   }

@@ -12,7 +12,6 @@ const readOption = (name: string) => process.argv.find((argument) => argument.st
 const clipSlug = readOption('clip') ?? 'IMG_3536';
 if (!/^[a-zA-Z0-9_-]+$/.test(clipSlug)) throw new Error('Clip name must contain only letters, numbers, underscores, and dashes.');
 const outputOption = readOption('output');
-const coverOutputOption = readOption('cover-output');
 const runProcess = (executable: string, args: string[], options: { cwd: string; env?: NodeJS.ProcessEnv }) => new Promise<void>((resolve, reject) => {
   const child = spawn(executable, args, { ...options, stdio: 'inherit' });
   child.once('error', reject);
@@ -34,12 +33,8 @@ const trimmedVideoPath = path.join(renderAssetsDir, `${clipSlug}-trimmed.mp4`);
 const sourceAudioPath = path.join(outputDir, `${clipSlug}-source-audio.wav`);
 const gainedAudioPath = path.join(outputDir, `${clipSlug}-gained-audio.wav`);
 const propsPath = path.join(outputDir, `${clipSlug}-phase5-props.json`);
-const coverFramePath = path.join(renderAssetsDir, `${clipSlug}-cover-frame.jpg`);
-const coverPropsPath = path.join(outputDir, `${clipSlug}-cover-props.json`);
 const finalPath = outputOption ? path.resolve(root, outputOption) : path.join(doneDir, `${clipSlug}-final.mp4`);
 const audioOnly = process.argv.includes('--audio-only');
-const coverOnly = process.argv.includes('--cover-only');
-const coverOutputPath = coverOutputOption ? path.resolve(root, coverOutputOption) : path.join(doneDir, `${clipSlug}-cover.png`);
 
 const main = async () => {
   await mkdir(outputDir, { recursive: true });
@@ -68,8 +63,8 @@ const main = async () => {
   if (!Number.isFinite(sourceFps) || !Number.isFinite(sourceDurationSeconds)) throw new Error('Source video timing metadata is invalid.');
   if (plan.sourceRange.endSeconds > sourceDurationSeconds) throw new Error('The editing plan ends after the source footage.');
 
+  // Tampilkan semua subtitle; confidence rendah tetap ditandai di editing plan dan QA.
   const captions = plan.subtitles.entries
-    .filter((entry) => !entry.needsManualReview)
     .map((entry) => ({ startSeconds: entry.timelineStartSeconds, endSeconds: entry.timelineEndSeconds, text: entry.text }));
   const props = {
     title: 'Affiliate Video Factory',
@@ -85,27 +80,6 @@ const main = async () => {
     captions,
   };
   await writeFile(propsPath, JSON.stringify(props, null, 2), 'utf8');
-
-  const renderCover = async () => {
-    const coverTime = Math.max(0, Math.min(plan.timeline.durationSeconds - (1 / plan.render.fps), plan.coverTimeSeconds));
-    await execFileAsync(ffmpeg, [
-      '-y', '-hide_banner', '-loglevel', 'error', '-ss', coverTime.toFixed(3), '-i', trimmedVideoPath,
-      '-frames:v', '1', '-q:v', '2', coverFramePath,
-    ], { cwd: root, maxBuffer: 2 * 1024 * 1024 });
-    const coverProps = { frameFile: path.basename(coverFramePath), productTitle: plan.productTitle };
-    await writeFile(coverPropsPath, JSON.stringify(coverProps, null, 2), 'utf8');
-    await runProcess(process.execPath, [
-      remotionCli, 'still', path.join('remotion', 'src', 'index.ts'), 'AffiliateProductCover', coverOutputPath,
-      `--props=${coverPropsPath}`, `--public-dir=${renderAssetsDir}`,
-    ], { cwd: root, env: process.env });
-    console.log(`Generated ${coverOutputPath} for ${plan.productTitle}.`);
-  };
-
-  if (coverOnly) {
-    await access(trimmedVideoPath);
-    await renderCover();
-    return;
-  }
 
   if (audioOnly) {
     await access(videoOnlyPath);
@@ -125,8 +99,6 @@ const main = async () => {
       `--props=${propsPath}`, `--public-dir=${renderAssetsDir}`, '--codec=h264', '--concurrency=2',
     ], { cwd: root, env: process.env });
   }
-
-  await renderCover();
 
   console.log('Extracting the original audio segment and applying +8 dB gain with peak-only compression...');
   await execFileAsync(ffmpeg, [
@@ -150,7 +122,8 @@ const main = async () => {
   ], { maxBuffer: 2 * 1024 * 1024 });
   console.log(`Rendered ${finalPath}`);
   console.log(finalProbe.stdout.trim());
-  console.log(`Captions rendered: ${captions.length}; held for review: ${plan.subtitles.entries.length - captions.length}`);
+  const reviewCaptionCount = plan.subtitles.entries.filter((entry) => entry.needsManualReview).length;
+  console.log(`Captions rendered: ${captions.length}; flagged for manual review: ${reviewCaptionCount}`);
 };
 
 const startSeconds = (seconds: number) => seconds.toFixed(3);

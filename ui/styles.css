@@ -187,6 +187,8 @@ h1, h2, p { margin-top: 0; }
 .job-right { display: flex; align-items: center; gap: 9px; color: #718096; font-size: 8px; white-space: nowrap; }
 .job-output-link { color: #8edfeb; text-decoration: none; }
 .job-output-link:hover { text-decoration: underline; }
+.error-detail-button { padding: 4px 7px; border: 1px solid #8e4858; border-radius: 6px; background: #351d28; color: #ff9aa8; font-size: 8px; cursor: pointer; }
+.error-detail-button:hover { border-color: #ff7184; background: #472330; }
 .queue-footer { margin-top: 10px; padding-top: 9px; display: flex; justify-content: space-between; border-top: 1px solid var(--border-soft); color: #6f7e93; font-size: 8px; }
 .recent-output-list { display: grid; gap: 6px; margin-top: 11px; }
 .recent-output-row { display: flex; align-items: center; gap: 9px; padding: 7px 8px; border: 1px solid #283445; border-radius: 8px; background: #111923; }
@@ -219,7 +221,6 @@ td:first-child { color: #e1e8f2; font-weight: 650; }
 .output-card { overflow: hidden; border: 1px solid var(--border); border-radius: 11px; background: #151d29; }
 .output-card-top { min-height: 114px; padding: 14px; display: flex; align-items: center; justify-content: center; background: radial-gradient(ellipse at center, #493d7338, transparent 68%), linear-gradient(135deg, #1b2634, #101721); }
 .output-card-top .film-glyph { width: 47px; height: 47px; display: grid; place-items: center; border: 1px solid #a887ff45; border-radius: 13px; background: #7655d31c; color: #c6b6ff; font-size: 21px; }
-.output-card-top .output-cover { width: 100%; max-height: 280px; aspect-ratio: 9 / 16; border-radius: 7px; object-fit: cover; }
 .output-card-body { padding: 12px; }
 .output-card-title { overflow: hidden; color: #e0e8f3; font-size: 10px; font-weight: 700; text-overflow: ellipsis; white-space: nowrap; }
 .output-card-meta { display: flex; justify-content: space-between; margin-top: 7px; color: #7e8ca1; font-size: 8px; }
@@ -265,6 +266,15 @@ td:first-child { color: #e1e8f2; font-weight: 650; }
 .dialog-close { width: 27px; height: 27px; border: 0; border-radius: 7px; background: #253143; color: white; font-size: 19px; cursor: pointer; }
 .video-dialog video { display: block; width: auto; max-width: 100%; max-height: 75vh; margin: auto; border-radius: 7px; background: #05070a; }
 .dialog-caption { padding-top: 9px; color: #9cabc0; font-size: 10px; text-align: center; }
+.error-dialog { position: relative; width: min(620px, calc(100vw - 30px)); max-width: none; max-height: min(82vh, 760px); overflow: auto; padding: 24px; border: 1px solid #39475a; border-radius: 13px; background: #101721; color: var(--text); box-shadow: 0 20px 80px #000a; }
+.error-dialog::backdrop { background: #03060acc; backdrop-filter: blur(5px); }
+.error-dialog > h2 { margin: 5px 38px 3px 0; font-size: 17px; overflow-wrap: anywhere; }
+.error-dialog-meta { color: #8999b0; font-size: 10px; }
+.error-cause, .error-message-section { margin-top: 16px; padding: 12px; border: 1px solid #2c394b; border-radius: 8px; background: #141e2a; }
+.error-cause h3, .error-message-section h3 { margin: 0 0 7px; color: #cbd6e5; font-size: 11px; }
+.error-cause p { margin: 0; color: #aab8ca; font-size: 10px; line-height: 1.6; }
+.error-message-section pre { max-height: 36vh; margin: 0; overflow: auto; color: #ffb6c0; font: 10px/1.55 ui-monospace, SFMono-Regular, Consolas, monospace; white-space: pre-wrap; overflow-wrap: anywhere; }
+.error-dialog-footer { display: flex; justify-content: flex-end; margin-top: 14px; }
 .toast-stack { position: fixed; right: 18px; bottom: 18px; z-index: 20; display: grid; gap: 8px; }
 .toast { max-width: 340px; padding: 11px 14px; border: 1px solid #36475d; border-radius: 9px; background: #1b2634; color: #d9e4f1; box-shadow: 0 10px 30px #0006; font-size: 10px; animation: toast-in .18s ease-out; }
 .toast.error { border-color: #a94b5c; color: #ffc0c8; }

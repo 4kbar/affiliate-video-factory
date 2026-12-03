@@ -44,12 +44,23 @@ const runProcess = (args: string[], label: string): Promise<void> => new Promise
       TEMP: localTempDirectory,
       TMP: localTempDirectory,
     },
-    stdio: 'inherit',
+    stdio: ['ignore', 'pipe', 'pipe'],
   });
+  let outputTail = '';
+  const capture = (chunk: Buffer) => {
+    const text = chunk.toString();
+    process.stdout.write(text);
+    outputTail = `${outputTail}${text}`.slice(-6000);
+  };
+  child.stdout?.on('data', capture);
+  child.stderr?.on('data', capture);
   child.once('error', rejectRun);
   child.once('exit', (code, signal) => {
     if (code === 0) resolveRun();
-    else rejectRun(new Error(`${label} exited with ${signal ?? `code ${code}`}`));
+    else {
+      const details = outputTail.trim();
+      rejectRun(new Error(`${label} exited with ${signal ?? `code ${code}`}${details ? `\n\nDetail proses (bagian akhir):\n${details}` : ''}`));
+    }
   });
 });
 
@@ -124,9 +135,7 @@ async function runJob(job: VideoJob): Promise<void> {
   const planPath = path.join(root, 'projects', 'editing_plans', projectSlug, 'editing_plan.json');
   const stagingDirectory = path.join(outputDirectory, 'queue-staging');
   const stagedOutputPath = path.join(stagingDirectory, `${job.id}.mp4`);
-  const stagedCoverPath = path.join(stagingDirectory, `${job.id}-cover.png`);
   const finalOutputPath = path.join(doneDirectory, `${projectSlug}-${job.id.slice(-8)}-final.mp4`);
-  const finalCoverPath = path.join(doneDirectory, `${projectSlug}-${job.id.slice(-8)}-cover.png`);
   const qaDirectory = path.join(qaRoot, projectSlug);
   const attemptReportPath = path.join(qaDirectory, `qa_report.attempt-${job.attempt_count}.json`);
   const reportPath = path.join(qaDirectory, 'qa_report.json');
@@ -169,17 +178,7 @@ async function runJob(job: VideoJob): Promise<void> {
       path.join(root, 'src', 'orchestrator', 'render-footage.ts'),
       `--clip=${projectSlug}`,
       `--output=${path.relative(root, stagedOutputPath).replaceAll('\\', '/')}`,
-      `--cover-output=${path.relative(root, stagedCoverPath).replaceAll('\\', '/')}`,
     ], 'Planned render');
-  }
-  const existingCover = await access(stagedCoverPath).then(() => true).catch(() => false);
-  if (!existingCover) {
-    await runProcess([
-      path.join(root, 'src', 'orchestrator', 'render-footage.ts'),
-      `--clip=${projectSlug}`,
-      `--cover-output=${path.relative(root, stagedCoverPath).replaceAll('\\', '/')}`,
-      '--cover-only',
-    ], 'Product cover generation');
   }
 
   jobs.setStage(job.id, 'qa');
@@ -189,7 +188,6 @@ async function runJob(job: VideoJob): Promise<void> {
     qaReport = await runRenderQa({ jobId: job.id, outputPath: stagedOutputPath, plan, projectSlug });
   } catch (error) {
     await unlink(stagedOutputPath).catch(() => undefined);
-    await unlink(stagedCoverPath).catch(() => undefined);
     throw error;
   }
   const reportWithTarget = { ...qaReport, outputPath: path.relative(root, finalOutputPath).replaceAll('\\', '/') };
@@ -198,15 +196,15 @@ async function runJob(job: VideoJob): Promise<void> {
   if (!qaReport.passed) {
     const failedChecks = qaReport.checks.filter((check) => !check.passed).map((check) => check.name);
     await unlink(stagedOutputPath).catch(() => undefined);
-    await unlink(stagedCoverPath).catch(() => undefined);
-    throw new Error(`Render QA failed: ${failedChecks.join(', ')}`);
+    const details = qaReport.checks.filter((check) => !check.passed)
+      .map((check) => `${check.name}: diharapkan ${check.expected}, hasil ${check.actual ?? 'tidak tersedia'}`);
+    throw new Error(`Render QA gagal pada ${details.join('; ') || failedChecks.join(', ')}`);
   }
 
   await rename(stagedOutputPath, finalOutputPath);
-  await rename(stagedCoverPath, finalCoverPath);
   await writeFile(reportPath, `${JSON.stringify({ ...reportWithTarget, passed: true }, null, 2)}\n`, 'utf8');
   jobs.complete(job.id, path.relative(root, finalOutputPath).replaceAll('\\', '/'), path.relative(root, reportPath).replaceAll('\\', '/'));
-  logger.info({ jobId: job.id, output: path.relative(root, finalOutputPath), cover: path.relative(root, finalCoverPath), qaReport: path.relative(root, reportPath), warningCount: qaReport.warnings.length }, 'Video job passed QA');
+  logger.info({ jobId: job.id, output: path.relative(root, finalOutputPath), qaReport: path.relative(root, reportPath), warningCount: qaReport.warnings.length }, 'Video job passed QA');
 }
 
 async function pumpQueue(): Promise<boolean> {

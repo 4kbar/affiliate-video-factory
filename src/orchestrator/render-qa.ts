@@ -90,7 +90,7 @@ export async function runRenderQa(options: {
   }
 
   const warnings = options.plan.subtitles.entries.some((entry) => entry.needsManualReview)
-    ? [`${options.plan.subtitles.entries.filter((entry) => entry.needsManualReview).length} subtitle card(s) remain held for human review.`]
+    ? [`${options.plan.subtitles.entries.filter((entry) => entry.needsManualReview).length} subtitle card(s) have low-confidence notes; captions are included and should be reviewed.`]
     : [];
   return {
     schemaVersion: 1,

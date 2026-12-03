@@ -60,7 +60,6 @@ export const editingPlanSchema = z.object({
     style: z.string().min(1),
   }).optional(),
   productTitle: z.string().min(1).default('PRODUK'),
-  coverTimeSeconds: z.number().nonnegative().default(0),
   subtitles: z.object({
     language: z.string().min(1),
     referenceStyle: z.string().min(1),

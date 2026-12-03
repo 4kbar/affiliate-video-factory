@@ -197,9 +197,7 @@ async function getDashboardStatus() {
     const fileStat = await stat(filePath).catch(() => null);
     if (!fileStat?.isFile()) return null;
     const path = relative(root, filePath).replaceAll('\\', '/');
-    const coverName = name.replace(/-final\.mp4$/i, '-cover.png');
-    const coverStat = coverName === name ? null : await stat(join(outputDirectory, coverName)).catch(() => null);
-    return { name, sizeBytes: fileStat.size, modifiedAt: fileStat.mtime.toISOString(), path, qaPassed: qaPassedOutputs.has(path), coverName: coverStat?.isFile() ? coverName : null };
+    return { name, sizeBytes: fileStat.size, modifiedAt: fileStat.mtime.toISOString(), path, qaPassed: qaPassedOutputs.has(path) };
   }));
   const counts = {
     queued: jobRows.filter((job) => job.status === 'queued').length,

@@ -89,9 +89,10 @@ function renderRawFiles(files = []) {
 function jobMarkup(job) {
   const source = String(job.source_path ?? 'Raw video');
   const outputName = String(job.output_path ?? '').split('/').at(-1);
+  const errorAction = job.status === 'failed' ? `<button class="error-detail-button" type="button" data-error-job="${esc(job.id)}">Lihat penyebab</button>` : '';
   return `<article class="job-card status-${esc(job.status)}">
     <div class="job-top"><span class="job-source-icon">▣</span><div class="job-ident"><div class="job-title" title="${esc(source)}">${esc(source.split('/').at(-1))}</div><div class="job-meta">${esc(statusLabel(job.status))} · percobaan ${Number(job.attempt_count)}/${Number(job.max_attempts)}</div></div><span class="status-pill ${job.status === 'completed' ? 'running' : job.status === 'failed' ? 'failed' : job.status === 'rendering' ? 'running' : 'idle'}">${esc(statusLabel(job.status))}</span></div>
-    <div class="job-bottom"><span class="job-stage"><i class="stage-dot"></i>${esc(stageLabel(job.stage))}</span><span class="job-right">${job.output_path ? `<a class="job-output-link" href="/media/output/${encodeURIComponent(outputName)}" target="_blank">Buka hasil ↗</a>` : job.error_message ? `<span title="${esc(job.error_message)}">${esc(job.error_message.slice(0, 42))}${job.error_message.length > 42 ? '…' : ''}</span>` : 'Sedang diproses'}</span></div>
+    <div class="job-bottom"><span class="job-stage"><i class="stage-dot"></i>${esc(stageLabel(job.stage))}</span><span class="job-right">${job.output_path ? `<a class="job-output-link" href="/media/output/${encodeURIComponent(outputName)}" target="_blank">Buka hasil ↗</a>` : job.status === 'failed' ? errorAction : job.error_message ? `<span title="${esc(job.error_message)}">${esc(job.error_message.slice(0, 42))}${job.error_message.length > 42 ? '…' : ''}</span>` : 'Sedang diproses'}</span></div>
   </article>`;
 }
 
@@ -105,7 +106,7 @@ function renderJobs(jobs = []) {
   byId('queue-preview-list').innerHTML = recent.length ? recent.map(jobMarkup).join('') : '<div class="empty-state">Belum ada pekerjaan. Unggah video lalu tekan <strong>Proses antrean</strong>.</div>';
   byId('full-queue-body').innerHTML = jobs.length ? jobs.map((job) => {
     const outputName = String(job.output_path ?? '').split('/').at(-1);
-    return `<tr><td title="${esc(job.source_path)}">${esc(String(job.source_path ?? '').split('/').at(-1))}</td><td><span class="mini-status ${esc(job.status)}">${esc(statusLabel(job.status))}</span></td><td>${esc(stageLabel(job.stage))}</td><td>${Number(job.attempt_count)}/${Number(job.max_attempts)}</td><td>${outputName ? `<a class="job-output-link" href="/media/output/${encodeURIComponent(outputName)}" target="_blank">MP4 ↗</a>` : job.qa_report_path ? 'QA tersimpan' : '—'}</td><td>${timeAgo(job.updated_at)}</td></tr>`;
+    return `<tr><td title="${esc(job.source_path)}">${esc(String(job.source_path ?? '').split('/').at(-1))}</td><td><span class="mini-status ${esc(job.status)}">${esc(statusLabel(job.status))}</span></td><td>${esc(stageLabel(job.stage))}</td><td>${Number(job.attempt_count)}/${Number(job.max_attempts)}</td><td>${outputName ? `<a class="job-output-link" href="/media/output/${encodeURIComponent(outputName)}" target="_blank">MP4 ↗</a>` : job.status === 'failed' ? `<button class="error-detail-button" type="button" data-error-job="${esc(job.id)}">Penyebab gagal</button>` : job.qa_report_path ? 'QA tersimpan' : '—'}</td><td>${timeAgo(job.updated_at)}</td></tr>`;
   }).join('') : '<tr><td colspan="6" class="table-empty">Antrean masih kosong.</td></tr>';
   byId('queue-full-stats').innerHTML = [
     ['MENUNGGU', counts.queued], ['SEDANG DIPROSES', counts.active], ['QA LULUS', counts.completed], ['GAGAL', counts.failed],
@@ -125,7 +126,7 @@ function renderOutputs(outputs = []) {
   const filtered = outputs.filter((output) => output.name.toLowerCase().includes(state.outputQuery));
   byId('recent-output-list').innerHTML = outputs.length ? outputs.slice(0, 3).map(outputMarkup).join('') : '<div class="empty-state small-empty">Belum ada hasil render.</div>';
   byId('output-grid').innerHTML = filtered.length ? filtered.map((output) => `
-    <article class="output-card"><div class="output-card-top">${output.coverName ? `<img class="output-cover" src="/media/output/${encodeURIComponent(output.coverName)}" alt="Cover ${esc(output.name)}" loading="lazy">` : '<span class="film-glyph">▶</span>'}</div><div class="output-card-body"><div class="output-card-title" title="${esc(output.name)}">${esc(output.name)}</div><div class="output-card-meta"><span>${bytes(output.sizeBytes)}</span><span>${output.qaPassed ? '✓ QA lulus' : 'Belum QA'}</span></div><div class="output-card-actions"><button class="button button-outline button-small" data-play-output="${esc(output.name)}">▶ Preview</button><a class="button button-primary button-small" href="/media/output/${encodeURIComponent(output.name)}" download="${esc(output.name)}">Unduh</a>${output.coverName ? `<a class="button button-outline button-small" href="/media/output/${encodeURIComponent(output.coverName)}" download="${esc(output.coverName)}">Cover</a>` : ''}</div></div></article>`).join('') : '<div class="empty-state">Tidak ada video yang cocok.</div>';
+    <article class="output-card"><div class="output-card-top"><span class="film-glyph">▶</span></div><div class="output-card-body"><div class="output-card-title" title="${esc(output.name)}">${esc(output.name)}</div><div class="output-card-meta"><span>${bytes(output.sizeBytes)}</span><span>${output.qaPassed ? '✓ QA lulus' : 'Belum QA'}</span></div><div class="output-card-actions"><button class="button button-outline button-small" data-play-output="${esc(output.name)}">▶ Preview</button><a class="button button-primary button-small" href="/media/output/${encodeURIComponent(output.name)}" download="${esc(output.name)}">Unduh</a></div></div></article>`).join('') : '<div class="empty-state">Tidak ada video yang cocok.</div>';
   document.querySelectorAll('[data-play-output]').forEach((button) => button.addEventListener('click', () => openVideo(`/media/output/${encodeURIComponent(button.dataset.playOutput)}`, button.dataset.playOutput)));
 }
 
@@ -207,6 +208,28 @@ function openVideo(src, caption) {
   byId('dialog-caption').textContent = caption;
   dialog.showModal();
   video.play().catch(() => undefined);
+}
+
+function openJobError(jobId) {
+  const job = state.snapshot?.jobs?.find((item) => String(item.id) === String(jobId));
+  if (!job) return;
+  const errorText = String(job.error_message ?? '');
+  const inferredStage = job.stage !== 'failed' ? job.stage
+    : /footage analysis|analisis footage/i.test(errorText) ? 'analyzing'
+      : /editing plan|plan generation|editing plan schema/i.test(errorText) ? 'planning'
+        : /render qa|qa gagal/i.test(errorText) ? 'qa'
+          : /planned render|cover/i.test(errorText) ? 'rendering' : 'failed';
+  const likelyCauses = {
+    analyzing: 'Analisis footage gagal. Periksa file video (utuh dan dapat dibaca), FFmpeg/FFprobe, serta konfigurasi/model analisis yang digunakan.',
+    planning: 'Pembuatan editing plan gagal. Periksa hasil analisis footage, format plan, dan kesesuaian data referensi proyek.',
+    rendering: 'Rendering video gagal. Periksa detail proses di bawah, ketersediaan FFmpeg/codec, serta ruang/temp folder.',
+    qa: 'Pemeriksaan QA menemukan output yang tidak memenuhi syarat. Detail nilai yang gagal ditampilkan di bawah.',
+  };
+  byId('error-dialog-title').textContent = String(job.source_path ?? 'Video gagal diproses').split(/[\\/]/).at(-1);
+  byId('error-dialog-meta').textContent = `${stageLabel(job.stage)}${inferredStage !== 'failed' ? ` · tahap ${stageLabel(inferredStage)}` : ''} · percobaan ${Number(job.attempt_count)}/${Number(job.max_attempts)}`;
+  byId('error-dialog-cause').textContent = likelyCauses[inferredStage] ?? 'Proses berhenti karena kendala pada salah satu tahap pipeline. Detail error di bawah menunjukkan penyebab yang tercatat.';
+  byId('error-dialog-message').textContent = errorText || 'Tidak ada pesan error yang tersimpan untuk job ini.';
+  byId('error-dialog').showModal();
 }
 
 async function toggleWatcher() {
@@ -313,6 +336,8 @@ byId('reference-extract-button').addEventListener('click', async () => {
 document.querySelectorAll('.nav-item').forEach((item) => item.addEventListener('click', () => showView(item.dataset.view)));
 document.querySelectorAll('[data-open-view]').forEach((item) => item.addEventListener('click', () => showView(item.dataset.openView)));
 document.addEventListener('click', (event) => {
+  const errorButton = event.target.closest('[data-error-job]');
+  if (errorButton) openJobError(errorButton.dataset.errorJob);
   const button = event.target.closest('[data-play-output]');
   if (button && !button.classList.contains('output-play')) openVideo(`/media/output/${encodeURIComponent(button.dataset.playOutput)}`, button.dataset.playOutput);
 });

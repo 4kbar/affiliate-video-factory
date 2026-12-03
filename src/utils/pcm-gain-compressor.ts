@@ -79,8 +79,9 @@ export const applyPcm16WavGainWithPeakCompression = (
   const sampleCount = Math.floor(dataLength / 2);
   const frameCount = Math.floor(sampleCount / options.channels);
   const inputGain = 10 ** (options.gainDb / 20);
-  const threshold = 10 ** (-4.5 / 20);
-  const ceiling = 10 ** (-4.5 / 20);
+  // Keep extra headroom for inter-sample peaks introduced by AAC encoding.
+  const threshold = 10 ** (-8 / 20);
+  const ceiling = 10 ** (-8 / 20);
   const ratio = 12;
   const attackCoefficient = Math.exp(-1 / (options.sampleRate * 0.001));
   const releaseCoefficient = Math.exp(-1 / (options.sampleRate * 0.08));
