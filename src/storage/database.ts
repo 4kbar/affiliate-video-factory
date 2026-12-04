@@ -34,6 +34,7 @@ export function initializeDatabase(path = loadEnv().DATABASE_PATH): DatabaseSync
     ['started_at', 'TEXT'],
     ['completed_at', 'TEXT'],
     ['qa_report_path', 'TEXT'],
+    ['progress_percent', 'INTEGER NOT NULL DEFAULT 0'],
   ];
   for (const [name, definition] of migrations) {
     if (!columns.has(name)) database.exec(`ALTER TABLE video_jobs ADD COLUMN ${name} ${definition}`);

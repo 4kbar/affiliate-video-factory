@@ -8,6 +8,7 @@ export type VideoJob = {
   source_hash: string;
   project_slug: string;
   stage: string;
+  progress_percent: number;
   attempt_count: number;
   max_attempts: number;
   next_attempt_at: string | null;
@@ -36,8 +37,9 @@ export class JobStore {
   recoverInterruptedJobs(): void {
     this.database.prepare(`
       UPDATE video_jobs
-      SET status = CASE WHEN attempt_count >= max_attempts THEN 'failed' ELSE 'queued' END,
+        SET status = CASE WHEN attempt_count >= max_attempts THEN 'failed' ELSE 'queued' END,
           stage = 'recovered-after-restart',
+          progress_percent = 0,
           error_message = 'Worker stopped before this job completed; recovered on startup.',
           next_attempt_at = NULL,
           updated_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now')
@@ -60,7 +62,7 @@ export class JobStore {
       }
       this.database.prepare(`
         UPDATE video_jobs
-        SET status = 'rendering', stage = 'claimed', attempt_count = attempt_count + 1,
+        SET status = 'rendering', stage = 'claimed', progress_percent = 2, attempt_count = attempt_count + 1,
             started_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now'), next_attempt_at = NULL,
             updated_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now')
         WHERE id = ? AND status = 'queued'
@@ -80,6 +82,15 @@ export class JobStore {
     `).run(stage, id);
   }
 
+  setProgress(id: string, progressPercent: number): void {
+    const safeProgress = Math.max(0, Math.min(100, Math.round(progressPercent)));
+    this.database.prepare(`
+      UPDATE video_jobs
+      SET progress_percent = MAX(progress_percent, ?), updated_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now')
+      WHERE id = ? AND progress_percent < ?
+    `).run(safeProgress, id, safeProgress);
+  }
+
   setQaReport(id: string, reportPath: string): void {
     this.database.prepare(`
       UPDATE video_jobs SET qa_report_path = ?, updated_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now') WHERE id = ?
@@ -89,7 +100,7 @@ export class JobStore {
   complete(id: string, outputPath: string, reportPath: string): void {
     this.database.prepare(`
       UPDATE video_jobs
-      SET status = 'completed', stage = 'completed', output_path = ?, qa_report_path = ?,
+      SET status = 'completed', stage = 'completed', progress_percent = 100, output_path = ?, qa_report_path = ?,
           error_message = NULL, completed_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now'),
           updated_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now')
       WHERE id = ?
@@ -109,7 +120,7 @@ export class JobStore {
     const nextAttemptAt = new Date(Date.now() + retryDelayMs).toISOString();
     this.database.prepare(`
       UPDATE video_jobs
-      SET status = 'queued', stage = 'retry-wait', error_message = ?, next_attempt_at = ?,
+        SET status = 'queued', stage = 'retry-wait', progress_percent = 0, error_message = ?, next_attempt_at = ?,
           updated_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now')
       WHERE id = ?
     `).run(errorMessage, nextAttemptAt, job.id);
@@ -125,7 +136,7 @@ export class JobStore {
 
   list(): Array<Record<string, unknown>> {
     return this.database.prepare(`
-      SELECT id, status, stage, attempt_count, max_attempts, source_path,
+      SELECT id, status, stage, progress_percent, attempt_count, max_attempts, source_path,
              output_path, qa_report_path, error_message, created_at, updated_at
       FROM video_jobs ORDER BY created_at DESC, id DESC
     `).all() as Array<Record<string, unknown>>;
@@ -134,7 +145,7 @@ export class JobStore {
   requeueFailed(): number {
     return this.database.prepare(`
       UPDATE video_jobs
-      SET status = 'queued', stage = 'manual-retry', attempt_count = 0,
+      SET status = 'queued', stage = 'manual-retry', progress_percent = 0, attempt_count = 0,
           max_attempts = MAX(max_attempts, 3), error_message = NULL, next_attempt_at = NULL,
           completed_at = NULL, updated_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now')
       WHERE status = 'failed'

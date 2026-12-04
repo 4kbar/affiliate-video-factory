@@ -36,7 +36,7 @@ const sha256File = async (filePath: string): Promise<string> => {
 const safeSlug = (filePath: string) => path.basename(filePath, path.extname(filePath))
   .replace(/[^a-zA-Z0-9_-]/g, '_').slice(0, 48) || 'video';
 
-const runProcess = (args: string[], label: string): Promise<void> => new Promise((resolveRun, rejectRun) => {
+const runProcess = (args: string[], label: string, onProgress?: (progressPercent: number) => void): Promise<void> => new Promise((resolveRun, rejectRun) => {
   const child = spawn(process.execPath, [txsCliPath, ...args], {
     cwd: root,
     env: {
@@ -51,6 +51,16 @@ const runProcess = (args: string[], label: string): Promise<void> => new Promise
     const text = chunk.toString();
     process.stdout.write(text);
     outputTail = `${outputTail}${text}`.slice(-6000);
+    const encoded = [...outputTail.matchAll(/Encoded\s+(\d+)\s*\/\s*(\d+)/g)].at(-1);
+    const rendered = [...outputTail.matchAll(/Rendered\s+(\d+)\s*\/\s*(\d+)/g)].at(-1);
+    const bundling = [...outputTail.matchAll(/Bundling\s+(\d+)%/g)].at(-1);
+    if (encoded && Number(encoded[2]) > 0) {
+      onProgress?.(80 + (Number(encoded[1]) / Number(encoded[2])) * 10);
+    } else if (rendered && Number(rendered[2]) > 0) {
+      onProgress?.(22 + (Number(rendered[1]) / Number(rendered[2])) * 58);
+    } else if (bundling) {
+      onProgress?.(18 + (Number(bundling[1]) / 100) * 4);
+    }
   };
   child.stdout?.on('data', capture);
   child.stderr?.on('data', capture);
@@ -146,6 +156,7 @@ async function runJob(job: VideoJob): Promise<void> {
   if (actualHash !== job.source_hash) throw new Error('Raw source changed after it entered the queue; refusing to process it.');
 
   jobs.setStage(job.id, 'analyzing');
+  jobs.setProgress(job.id, 4);
   let useCachedAnalysis = false;
   try {
     const currentAnalysis = JSON.parse(await readFile(analysisPath, 'utf8')) as { source?: { path?: string; sha256?: string } };
@@ -158,9 +169,12 @@ async function runJob(job: VideoJob): Promise<void> {
   } else {
     await runProcess([path.join(root, 'src', 'orchestrator', 'analyze-footage.ts'), sourcePath, projectSlug], 'Footage analysis');
   }
+  jobs.setProgress(job.id, 12);
 
   jobs.setStage(job.id, 'planning');
+  jobs.setProgress(job.id, 14);
   await runProcess([path.join(root, 'src', 'orchestrator', 'plan-edit.ts'), projectSlug], 'Editing plan generation');
+  jobs.setProgress(job.id, 20);
   const plan = editingPlanSchema.parse(JSON.parse(await readFile(planPath, 'utf8')));
   if (plan.source.footageSha256 !== job.source_hash) throw new Error('Editing plan source fingerprint does not match the queued footage.');
   const referencePath = path.resolve(root, plan.source.referencePath);
@@ -170,6 +184,7 @@ async function runJob(job: VideoJob): Promise<void> {
   }
 
   jobs.setStage(job.id, 'rendering');
+  jobs.setProgress(job.id, 22);
   const existingStage = await access(stagedOutputPath).then(() => true).catch(() => false);
   if (existingStage) {
     logger.info({ jobId: job.id, stagedOutputPath }, 'Reusing the staged render to resume its QA step');
@@ -178,10 +193,11 @@ async function runJob(job: VideoJob): Promise<void> {
       path.join(root, 'src', 'orchestrator', 'render-footage.ts'),
       `--clip=${projectSlug}`,
       `--output=${path.relative(root, stagedOutputPath).replaceAll('\\', '/')}`,
-    ], 'Planned render');
+    ], 'Planned render', (progressPercent) => jobs.setProgress(job.id, progressPercent));
   }
 
   jobs.setStage(job.id, 'qa');
+  jobs.setProgress(job.id, 94);
   await mkdir(qaDirectory, { recursive: true });
   let qaReport: Awaited<ReturnType<typeof runRenderQa>>;
   try {

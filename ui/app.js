@@ -24,6 +24,15 @@ const stageLabel = (stage) => ({
   rendering: 'Rendering video', qa: 'Pemeriksaan QA', 'retry-wait': 'Menunggu retry', 'recovered-after-restart': 'Dipulihkan setelah restart',
   completed: 'Selesai', failed: 'Gagal', 'manual-retry': 'Retry manual',
 })[stage] ?? stage ?? '—';
+const progressPercent = (job) => {
+  if (job.status === 'completed') return 100;
+  const value = Number(job.progress_percent);
+  return Number.isFinite(value) ? Math.max(0, Math.min(100, Math.round(value))) : 0;
+};
+const progressMarkup = (job, compact = false) => {
+  const percent = progressPercent(job);
+  return `<div class="job-progress${compact ? ' compact' : ''} ${esc(job.status)}"><div class="job-progress-meta"><span>${esc(stageLabel(job.stage))}</span><strong>${percent}%</strong></div><div class="job-progress-track" role="progressbar" aria-label="Progress ${esc(String(job.source_path ?? 'video'))}" aria-valuemin="0" aria-valuemax="100" aria-valuenow="${percent}"><span style="width:${percent}%"></span></div></div>`;
+};
 
 async function api(path, options = {}) {
   const response = await fetch(path, { cache: 'no-store', ...options });
@@ -92,6 +101,7 @@ function jobMarkup(job) {
   const errorAction = job.status === 'failed' ? `<button class="error-detail-button" type="button" data-error-job="${esc(job.id)}">Lihat penyebab</button>` : '';
   return `<article class="job-card status-${esc(job.status)}">
     <div class="job-top"><span class="job-source-icon">▣</span><div class="job-ident"><div class="job-title" title="${esc(source)}">${esc(source.split('/').at(-1))}</div><div class="job-meta">${esc(statusLabel(job.status))} · percobaan ${Number(job.attempt_count)}/${Number(job.max_attempts)}</div></div><span class="status-pill ${job.status === 'completed' ? 'running' : job.status === 'failed' ? 'failed' : job.status === 'rendering' ? 'running' : 'idle'}">${esc(statusLabel(job.status))}</span></div>
+    ${progressMarkup(job)}
     <div class="job-bottom"><span class="job-stage"><i class="stage-dot"></i>${esc(stageLabel(job.stage))}</span><span class="job-right">${job.output_path ? `<a class="job-output-link" href="/media/output/${encodeURIComponent(outputName)}" target="_blank">Buka hasil ↗</a>` : job.status === 'failed' ? errorAction : job.error_message ? `<span title="${esc(job.error_message)}">${esc(job.error_message.slice(0, 42))}${job.error_message.length > 42 ? '…' : ''}</span>` : 'Sedang diproses'}</span></div>
   </article>`;
 }
@@ -106,8 +116,8 @@ function renderJobs(jobs = []) {
   byId('queue-preview-list').innerHTML = recent.length ? recent.map(jobMarkup).join('') : '<div class="empty-state">Belum ada pekerjaan. Unggah video lalu tekan <strong>Proses antrean</strong>.</div>';
   byId('full-queue-body').innerHTML = jobs.length ? jobs.map((job) => {
     const outputName = String(job.output_path ?? '').split('/').at(-1);
-    return `<tr><td title="${esc(job.source_path)}">${esc(String(job.source_path ?? '').split('/').at(-1))}</td><td><span class="mini-status ${esc(job.status)}">${esc(statusLabel(job.status))}</span></td><td>${esc(stageLabel(job.stage))}</td><td>${Number(job.attempt_count)}/${Number(job.max_attempts)}</td><td>${outputName ? `<a class="job-output-link" href="/media/output/${encodeURIComponent(outputName)}" target="_blank">MP4 ↗</a>` : job.status === 'failed' ? `<button class="error-detail-button" type="button" data-error-job="${esc(job.id)}">Penyebab gagal</button>` : job.qa_report_path ? 'QA tersimpan' : '—'}</td><td>${timeAgo(job.updated_at)}</td></tr>`;
-  }).join('') : '<tr><td colspan="6" class="table-empty">Antrean masih kosong.</td></tr>';
+    return `<tr><td title="${esc(job.source_path)}">${esc(String(job.source_path ?? '').split('/').at(-1))}</td><td><span class="mini-status ${esc(job.status)}">${esc(statusLabel(job.status))}</span></td><td>${esc(stageLabel(job.stage))}</td><td>${progressMarkup(job, true)}</td><td>${Number(job.attempt_count)}/${Number(job.max_attempts)}</td><td>${outputName ? `<a class="job-output-link" href="/media/output/${encodeURIComponent(outputName)}" target="_blank">MP4 ↗</a>` : job.status === 'failed' ? `<button class="error-detail-button" type="button" data-error-job="${esc(job.id)}">Penyebab gagal</button>` : job.qa_report_path ? 'QA tersimpan' : '—'}</td><td>${timeAgo(job.updated_at)}</td></tr>`;
+  }).join('') : '<tr><td colspan="7" class="table-empty">Antrean masih kosong.</td></tr>';
   byId('queue-full-stats').innerHTML = [
     ['MENUNGGU', counts.queued], ['SEDANG DIPROSES', counts.active], ['QA LULUS', counts.completed], ['GAGAL', counts.failed],
   ].map(([label, count]) => `<div class="queue-full-stat"><span>${label}</span><strong>${count}</strong></div>`).join('');
