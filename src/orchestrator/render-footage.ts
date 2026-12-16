@@ -112,9 +112,11 @@ const main = async () => {
   console.log(`Processed audio peak=${audioStats.peakDbfs.toFixed(2)} dBFS, RMS=${audioStats.rmsDbfs.toFixed(2)} dBFS.`);
 
   console.log('Muxing protected +8 dB audio with the rendered video...');
+  // Encoder AAC bawaan ffmpeg dengan PNS/intensity stereo aktif kadang menghasilkan burst full-scale (0 dBFS)
+  // dari input yang puncaknya hanya -8 dBFS, sehingga Render QA audio-peak gagal. Matikan kedua fitur itu.
   await execFileAsync(ffmpeg, [
     '-y', '-hide_banner', '-i', videoOnlyPath, '-i', gainedAudioPath,
-    '-map', '0:v:0', '-map', '1:a:0', '-c:v', 'copy', '-c:a', 'aac', '-b:a', '192k', '-ar', '48000', '-ac', '2', '-movflags', '+faststart', finalPath,
+    '-map', '0:v:0', '-map', '1:a:0', '-c:v', 'copy', '-c:a', 'aac', '-aac_pns', '0', '-aac_is', '0', '-b:a', '192k', '-ar', '48000', '-ac', '2', '-movflags', '+faststart', finalPath,
   ], { cwd: root, maxBuffer: 8 * 1024 * 1024 });
 
   const finalProbe = await execFileAsync(ffprobe, [
