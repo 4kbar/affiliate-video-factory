@@ -11,6 +11,7 @@ import { initializeDatabase } from '../storage/database.js';
 import { JobStore, type VideoJob } from '../storage/job-store.js';
 import { editingPlanSchema } from './editing-plan-schema.js';
 import { runRenderQa } from './render-qa.js';
+import { findReferenceCandidates, getReferenceStatus, referencePaths, restoreArchivedProfile, type ReferenceStatus } from '../reference/reference-state.ts';
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', '..');
 const rawDirectory = path.join(root, 'projects', 'raw');
@@ -75,6 +76,69 @@ const runProcess = (args: string[], label: string, onProgress?: (progressPercent
 });
 
 const fileSignature = (info: Awaited<ReturnType<typeof stat>>) => `${info.size}:${info.mtimeMs}`;
+
+const referenceLocations = referencePaths(root);
+const awaitingReferenceStage = 'awaiting-reference-profile';
+let referenceStability: { signature: string; stableSince: number } | undefined;
+let lastReferenceNotice = '';
+
+const noticeReference = (key: string, message: string, details: Record<string, unknown> = {}) => {
+  if (key === lastReferenceNotice) return;
+  lastReferenceNotice = key;
+  logger.info(details, message);
+};
+
+/**
+ * Menyiapkan referensi aktif untuk job berikutnya: menunggu file selesai disalin, mengekstrak aset
+ * (frame, audio, statistik warna) bila videonya baru, dan memulihkan profil dari history bila referensi
+ * itu pernah dikonfirmasi. Mengembalikan true hanya bila profil cocok dengan video referensi aktif.
+ */
+async function prepareReference(): Promise<boolean> {
+  const candidates = await findReferenceCandidates(referenceLocations);
+  if (candidates.length !== 1) {
+    referenceStability = undefined;
+    noticeReference(`count:${candidates.length}`, candidates.length === 0
+      ? 'Tidak ada video referensi di projects/reference; antrean ditahan.'
+      : 'Ada lebih dari satu video di projects/reference; sisakan satu referensi aktif. Antrean ditahan.', { candidates: candidates.length });
+    return false;
+  }
+  const info = await stat(candidates[0]!).catch(() => null);
+  if (!info || info.size === 0) return false;
+  const signature = `${candidates[0]}:${fileSignature(info)}`;
+  if (referenceStability?.signature !== signature) {
+    // File yang ukuran dan mtime-nya sudah pernah di-hash tidak sedang disalin; tidak perlu menunggu lagi.
+    const known = JSON.parse(await readFile(referenceLocations.fingerprintPath, 'utf8').catch(() => '{}')) as { path?: string; sizeBytes?: number; mtimeMs?: number };
+    const alreadyHashed = known.path === path.relative(root, candidates[0]!).replaceAll('\\', '/') && known.sizeBytes === info.size && known.mtimeMs === info.mtimeMs;
+    referenceStability = { signature, stableSince: alreadyHashed ? 0 : Date.now() };
+  }
+  // Jangan hash atau analisis file yang mungkin masih disalin.
+  const requiredStableMs = env.FILE_STABILITY_MS * env.FILE_STABLE_SAMPLES;
+  if (Date.now() - referenceStability.stableSince < requiredStableMs) {
+    noticeReference(`copying:${signature}`, 'Video referensi berubah; menunggu file stabil sebelum dianalisis.');
+    return false;
+  }
+
+  let status: ReferenceStatus = await getReferenceStatus(referenceLocations);
+  if (status.state === 'needs-assets') {
+    logger.info({ reference: status.activeFile }, 'Video referensi baru terdeteksi; mengekstrak frame, audio, dan statistik warna');
+    await runProcess([path.join(root, 'src', 'orchestrator', 'analyze-reference.ts'), path.join(root, status.activeFile!)], 'Reference asset extraction');
+    status = await getReferenceStatus(referenceLocations);
+  }
+  if (status.state === 'needs-profile' && status.archivedProfileAvailable && status.sha256 && status.activeFile) {
+    if (await restoreArchivedProfile(referenceLocations, status.sha256, status.activeFile)) {
+      logger.info({ reference: status.activeFile }, 'Profil referensi yang pernah dikonfirmasi dipulihkan dari history');
+      status = await getReferenceStatus(referenceLocations);
+    }
+  }
+  if (status.state !== 'ready') {
+    noticeReference(`state:${status.state}:${status.sha256}`, status.state === 'needs-profile'
+      ? 'Profil gaya referensi perlu dikonfirmasi di dashboard (Video Referensi); antrean ditahan.'
+      : `Referensi belum siap (${status.state}); antrean ditahan.`, { reference: status.activeFile });
+    return false;
+  }
+  noticeReference(`ready:${status.sha256}`, 'Profil referensi siap dipakai', { reference: status.activeFile });
+  return true;
+}
 
 async function scanRawDirectory(): Promise<void> {
   await mkdir(rawDirectory, { recursive: true });
@@ -177,10 +241,11 @@ async function runJob(job: VideoJob): Promise<void> {
   jobs.setProgress(job.id, 20);
   const plan = editingPlanSchema.parse(JSON.parse(await readFile(planPath, 'utf8')));
   if (plan.source.footageSha256 !== job.source_hash) throw new Error('Editing plan source fingerprint does not match the queued footage.');
-  const referencePath = path.resolve(root, plan.source.referencePath);
-  const actualReferenceHash = await sha256File(referencePath);
-  if (actualReferenceHash.toLowerCase() !== plan.source.referenceSha256.toLowerCase()) {
-    throw new Error('Reference video changed after reference analysis; refresh the reference profile before rendering.');
+  // Plan menyimpan salinan gaya referensi, jadi render tetap konsisten walau referensi diganti setelah ini.
+  // Yang dicegah hanya plan yang dibuat dari profil yang tidak cocok dengan referensi aktif.
+  const referenceStatus = await getReferenceStatus(referenceLocations);
+  if (referenceStatus.state !== 'ready' || referenceStatus.sha256?.toLowerCase() !== plan.source.referenceSha256.toLowerCase()) {
+    throw new Error('Video referensi berubah saat editing plan dibuat; job akan dicoba lagi setelah profil referensi dikonfirmasi.');
   }
 
   jobs.setStage(job.id, 'rendering');
@@ -223,10 +288,29 @@ async function runJob(job: VideoJob): Promise<void> {
   logger.info({ jobId: job.id, output: path.relative(root, finalOutputPath), qaReport: path.relative(root, reportPath), warningCount: qaReport.warnings.length }, 'Video job passed QA');
 }
 
+/** Tahan job antre (tanpa memakan percobaan) selama referensi belum siap. */
+async function referenceGate(): Promise<boolean> {
+  let ready = false;
+  try {
+    ready = await prepareReference();
+  } catch (error) {
+    logger.error({ err: error }, 'Persiapan video referensi gagal; antrean ditahan');
+  }
+  if (ready) jobs.relabelQueued(awaitingReferenceStage, 'queued');
+  else jobs.relabelQueued(null, awaitingReferenceStage);
+  return ready;
+}
+
+let queueBlockedByReference = false;
+
 async function pumpQueue(): Promise<boolean> {
   let handled = false;
   let job: VideoJob | undefined;
-  while ((job = jobs.claimNext())) {
+  for (;;) {
+    queueBlockedByReference = !(await referenceGate());
+    if (queueBlockedByReference) break;
+    job = jobs.claimNext();
+    if (!job) break;
     handled = true;
     logger.info({ jobId: job.id, source: job.source_path, attempt: job.attempt_count, maxAttempts: job.max_attempts }, 'Video job started');
     try {
@@ -254,6 +338,10 @@ async function runQueueOnce(): Promise<void> {
   for (;;) {
     const didWork = await pumpQueue();
     if (didWork) continue;
+    if (queueBlockedByReference) {
+      logger.warn('Antrean ditahan sampai profil referensi siap; jalankan lagi setelah dikonfirmasi di dashboard.');
+      break;
+    }
     const next = jobs.nextQueuedAt();
     if (!next) break;
     const delay = Date.parse(next) - Date.now();
@@ -294,6 +382,14 @@ async function watchQueue(): Promise<void> {
     debounce = setTimeout(() => { void runScanAndPump(); }, 500);
   });
   watcher.on('error', (error) => logger.error({ err: error }, 'Raw folder watcher error; periodic scans will continue'));
+  await mkdir(referenceLocations.referenceDirectory, { recursive: true });
+  const referenceWatcher: FSWatcher = watch(referenceLocations.referenceDirectory, { persistent: true }, (_event, fileName) => {
+    // Perubahan di folder analysis ditulis oleh pipeline sendiri; yang memicu hanya file di folder referensi.
+    if (fileName && String(fileName).startsWith('analysis')) return;
+    if (debounce) clearTimeout(debounce);
+    debounce = setTimeout(() => { void runScanAndPump(); }, 500);
+  });
+  referenceWatcher.on('error', (error) => logger.error({ err: error }, 'Reference folder watcher error; periodic scans will continue'));
   const poll = setInterval(() => { void runScanAndPump(); }, env.QUEUE_POLL_INTERVAL_MS);
   logger.info({ rawDirectory, pollIntervalMs: env.QUEUE_POLL_INTERVAL_MS, maxAttempts: env.QUEUE_MAX_ATTEMPTS }, 'Automation watcher started');
 
@@ -302,6 +398,7 @@ async function watchQueue(): Promise<void> {
     stopped = true;
     logger.info({ signal }, 'Automation watcher stopping after the active job');
     watcher.close();
+    referenceWatcher.close();
     clearInterval(poll);
     if (debounce) clearTimeout(debounce);
     await scanAndPumpPromise;

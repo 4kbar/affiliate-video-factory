@@ -118,8 +118,26 @@
           </section>
 
           <section class="view" id="view-reference">
-            <div class="view-title-row"><div><div class="section-kicker">STYLE PROFILE</div><h1>Video Referensi</h1><p>Profil yang dipakai editing planner sebagai panduan visual dan subtitle.</p></div><button class="button button-outline" id="reference-extract-button">⟳ Ekstrak ulang aset</button></div>
-            <div class="reference-detail-grid"><section class="panel reference-player-panel"><div class="panel-heading"><div><div class="section-kicker">CURRENT REFERENCE</div><h2 id="reference-file-name">Memuat…</h2></div><span class="status-pill" id="reference-profile-status">CHECKING</span></div><div class="reference-video-wrap" id="reference-video-wrap"><div class="video-placeholder">Video referensi belum tersedia</div></div><div class="reference-meta" id="reference-meta"></div></section><section class="panel reference-style-panel"><div class="section-kicker">PROFILE GUIDANCE</div><h2>Gaya yang dikenali</h2><p class="style-guidance" id="reference-guidance">Memuat profil…</p><div class="style-specs" id="reference-specs"></div><div class="notice-box"><span>ⓘ</span><div><strong>Fitur yang tersedia</strong><p>Ekstraksi aset membaca metadata, frame sampel, dan audio lokal. Profil vision tidak dibuat otomatis; gunakan profil yang sudah tersimpan.</p></div></div><div class="reference-extract-status" id="reference-extract-status"></div></section></div>
+            <div class="view-title-row"><div><div class="section-kicker">STYLE PROFILE</div><h1>Video Referensi</h1><p>Profil yang dipakai editing planner sebagai panduan visual dan subtitle.</p></div><div class="reference-title-actions"><button class="button button-primary" id="reference-upload-button">⇪ Ganti video referensi</button><button class="button button-outline" id="reference-extract-button">⟳ Ekstrak ulang aset</button><input id="reference-file-input" type="file" accept="video/*,.mkv,.avi" hidden /></div></div>
+            <div class="upload-progress reference-upload-progress hidden" id="reference-upload-progress"><div class="progress-label"><span id="reference-upload-label">Mengunggah…</span><span id="reference-upload-value">0%</span></div><div class="progress-track"><span id="reference-upload-bar"></span></div></div>
+            <div class="reference-detail-grid"><section class="panel reference-player-panel"><div class="panel-heading"><div><div class="section-kicker">CURRENT REFERENCE</div><h2 id="reference-file-name">Memuat…</h2></div><span class="status-pill" id="reference-profile-status">CHECKING</span></div><div class="reference-video-wrap" id="reference-video-wrap"><div class="video-placeholder">Video referensi belum tersedia</div></div><div class="reference-meta" id="reference-meta"></div></section><section class="panel reference-style-panel"><div class="section-kicker">PROFILE GUIDANCE</div><h2>Gaya yang dikenali</h2><p class="style-guidance" id="reference-guidance">Memuat profil…</p><div class="style-specs" id="reference-specs"></div><div class="notice-box"><span>ⓘ</span><div><strong>Cara mengganti referensi</strong><p>Klik "Ganti video referensi" (video lama otomatis dipindah ke projects/reference/previous), atau letakkan satu video di projects/reference secara manual. Watcher mengekstrak frame dan mengukur warna secara lokal, lalu antrean menunggu sampai gaya di bawah dikonfirmasi.</p></div></div><div class="reference-extract-status" id="reference-extract-status"></div></section></div>
+            <div class="reference-banner" id="reference-banner" hidden></div>
+            <section class="panel reference-form-panel">
+              <div class="panel-heading"><div><div class="section-kicker">RENDER STYLE</div><h2>Gaya render</h2></div><span class="subtle-label" id="reference-form-status">Memuat…</span></div>
+              <div class="style-editor">
+                <div class="style-preview-column">
+                  <div class="style-preview" id="style-preview"><img id="style-preview-frame" alt="Frame referensi" hidden><div class="style-preview-empty" id="style-preview-empty">Frame referensi belum tersedia</div><div class="style-preview-shade" id="style-preview-shade"></div><div class="style-preview-title" id="style-preview-title">PRODUK</div><div class="style-preview-caption" id="style-preview-caption">CONTOH</div></div>
+                  <div class="style-frame-strip" id="style-frame-strip"></div>
+                  <p class="style-hint">Pratinjau memakai frame dari video referensi; hasil render akan menerapkan gaya yang sama ke footage Anda.</p>
+                </div>
+                <form class="style-form" id="style-form" autocomplete="off">
+                  <fieldset><legend>Caption</legend><div class="style-fields" id="style-fields-caption"></div></fieldset>
+                  <fieldset><legend>Judul pembuka</legend><div class="style-fields" id="style-fields-title"></div></fieldset>
+                  <fieldset><legend>Warna</legend><div class="style-suggestion" id="style-suggestion"></div><div class="style-fields" id="style-fields-grade"></div></fieldset>
+                  <div class="style-actions"><button type="button" class="button button-outline" id="style-apply-suggestion">Pakai saran warna</button><button type="button" class="button button-outline" id="style-reset-default">Tampilan default</button><button type="submit" class="button button-primary" id="style-save-button">Simpan &amp; konfirmasi gaya</button></div>
+                </form>
+              </div>
+            </section>
           </section>
 
           <section class="view" id="view-activity">

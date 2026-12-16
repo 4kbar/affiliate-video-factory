@@ -22,7 +22,7 @@ const statusLabel = (status) => ({ queued: 'MENUNGGU', rendering: 'AKTIF', compl
 const stageLabel = (stage) => ({
   queued: 'Siap diantrekan', claimed: 'Job dimulai', analyzing: 'Analisis footage', planning: 'Menyusun editing plan',
   rendering: 'Rendering video', qa: 'Pemeriksaan QA', 'retry-wait': 'Menunggu retry', 'recovered-after-restart': 'Dipulihkan setelah restart',
-  completed: 'Selesai', failed: 'Gagal', 'manual-retry': 'Retry manual',
+  completed: 'Selesai', failed: 'Gagal', 'manual-retry': 'Retry manual', 'awaiting-reference-profile': 'Menunggu profil referensi',
 })[stage] ?? stage ?? '—';
 const progressPercent = (job) => {
   if (job.status === 'completed') return 100;
@@ -140,32 +140,222 @@ function renderOutputs(outputs = []) {
   document.querySelectorAll('[data-play-output]').forEach((button) => button.addEventListener('click', () => openVideo(`/media/output/${encodeURIComponent(button.dataset.playOutput)}`, button.dataset.playOutput)));
 }
 
+const referenceStateText = {
+  missing: ['BELUM ADA VIDEO', 'failed'],
+  multiple: ['LEBIH DARI SATU VIDEO', 'failed'],
+  'needs-assets': ['MENGANALISIS', 'idle'],
+  'needs-profile': ['PERLU KONFIRMASI', 'failed'],
+  ready: ['PROFIL AKTIF', 'running'],
+};
+
+function referenceBanner(reference) {
+  const waiting = reference.waitingJobs ? ` ${reference.waitingJobs} job menunggu.` : '';
+  switch (reference.state) {
+    case 'missing': return ['error', 'Belum ada video referensi. Letakkan satu video di projects/reference.' + waiting];
+    case 'multiple': return ['error', `Ada ${reference.candidates?.length ?? 'beberapa'} video di projects/reference. Sisakan satu video referensi aktif.${waiting}`];
+    case 'needs-assets': return ['warn', 'Video referensi baru terdeteksi. Frame dan warnanya sedang diekstrak oleh watcher (atau klik Ekstrak ulang aset).' + waiting];
+    case 'needs-profile': return ['warn', 'Referensi baru siap. Periksa gaya render di bawah, lalu klik "Simpan & konfirmasi gaya" agar antrean berjalan lagi.' + waiting];
+    default: return ['ok', `Profil gaya aktif${reference.confirmedAt ? `, dikonfirmasi ${new Date(reference.confirmedAt).toLocaleString('id-ID')}` : ''}. Video berikutnya memakai gaya ini.`];
+  }
+}
+
 function renderReference(reference) {
   const mini = byId('reference-mini-content');
   const name = reference.sourcePath?.split('/').at(-1) ?? 'Belum ada referensi';
-  if (reference.sourceExists) {
-    mini.innerHTML = `<div class="reference-mini-card"><div class="reference-mini-preview"><video src="/media/reference" muted playsinline preload="metadata"></video></div><div class="reference-mini-info"><strong title="${esc(name)}">${esc(name)}</strong><span>${reference.durationSeconds ? `${Number(reference.durationSeconds).toFixed(1)} dtk` : 'Video terdaftar'}</span><span class="reference-state">${reference.profileAvailable ? '✓ Profil gaya tersedia' : 'Profil belum dibuat'}</span></div></div>`;
-  } else {
-    mini.innerHTML = '<div class="empty-state small-empty">Video referensi belum ditemukan.</div>';
+  const [pillText, pillClass] = referenceStateText[reference.state] ?? ['MEMERIKSA', 'idle'];
+  const mediaKey = reference.sourceExists ? `${reference.sourcePath}:${reference.hash}` : '';
+  const mediaUrl = `/media/reference?v=${encodeURIComponent(String(reference.hash ?? '').slice(0, 12))}`;
+  // Video hanya dimuat ulang bila referensinya berganti, supaya pemutaran tidak terputus setiap refresh.
+  if (state.referenceMediaKey !== mediaKey) {
+    state.referenceMediaKey = mediaKey;
+    mini.innerHTML = reference.sourceExists
+      ? `<div class="reference-mini-card"><div class="reference-mini-preview"><video src="${mediaUrl}" muted playsinline preload="metadata"></video></div><div class="reference-mini-info"><strong title="${esc(name)}">${esc(name)}</strong><span id="reference-mini-duration"></span><span class="reference-state" id="reference-mini-state"></span></div></div>`
+      : '<div class="empty-state small-empty">Video referensi belum ditemukan.</div>';
+    byId('reference-video-wrap').innerHTML = reference.sourceExists ? `<video src="${mediaUrl}" controls playsinline preload="metadata"></video>` : '<div class="video-placeholder">Video referensi belum tersedia</div>';
   }
+  if (byId('reference-mini-duration')) byId('reference-mini-duration').textContent = reference.durationSeconds ? `${Number(reference.durationSeconds).toFixed(1)} dtk` : 'Video terdaftar';
+  if (byId('reference-mini-state')) byId('reference-mini-state').textContent = reference.state === 'ready' ? '✓ Profil gaya aktif' : `! ${pillText.toLowerCase()}`;
   byId('reference-file-name').textContent = name;
   const profileStatus = byId('reference-profile-status');
-  profileStatus.textContent = reference.profileAvailable ? 'PROFIL TERSEDIA' : 'BELUM ADA PROFIL';
-  profileStatus.className = `status-pill ${reference.profileAvailable ? 'running' : 'failed'}`;
-  byId('reference-guidance').textContent = reference.styleSummary ?? 'Profil style belum tersedia. Analisis referensi melalui pipeline terlebih dahulu.';
+  profileStatus.textContent = pillText;
+  profileStatus.className = `status-pill ${pillClass}`;
+  byId('reference-guidance').textContent = reference.styleSummary ?? 'Profil gaya untuk video referensi ini belum dikonfirmasi.';
   byId('reference-meta').innerHTML = [
     reference.durationSeconds ? `Durasi ${Number(reference.durationSeconds).toFixed(1)} dtk` : null,
     reference.hash ? `SHA ${String(reference.hash).slice(0, 10)}…` : null,
-    reference.profileAvailable ? 'Profil lokal' : null,
+    reference.waitingJobs ? `${reference.waitingJobs} job menunggu` : null,
   ].filter(Boolean).map((value) => `<span class="meta-chip">${esc(value)}</span>`).join('');
   byId('reference-specs').innerHTML = [
     ['Subtitle', reference.captionStyle], ['Judul pembuka', reference.titleStyle],
-  ].filter(([, value]) => value).map(([label, value]) => `<div class="style-spec"><span>${esc(label)}</span><strong>${esc(value)}</strong></div>`).join('') || '<div class="style-spec"><span>Style profile</span><strong>Belum tersedia</strong></div>';
-  byId('reference-video-wrap').innerHTML = reference.sourceExists ? '<video src="/media/reference" controls playsinline preload="metadata"></video>' : '<div class="video-placeholder">Video referensi belum tersedia</div>';
+  ].filter(([, value]) => value).map(([label, value]) => `<div class="style-spec"><span>${esc(label)}</span><strong>${esc(value)}</strong></div>`).join('') || '<div class="style-spec"><span>Style profile</span><strong>Belum dikonfirmasi</strong></div>';
   byId('reference-extract-button').disabled = !reference.sourceExists || state.snapshot?.referenceWorkerRunning || state.busy.has('reference');
   byId('reference-extract-button').textContent = state.snapshot?.referenceWorkerRunning ? '⏳ Mengekstrak aset…' : '⟳ Ekstrak ulang aset';
-  byId('reference-extract-status').textContent = state.snapshot?.referenceWorkerRunning ? 'Ekstraksi sedang berjalan. Profil vision tidak berubah.' : 'Ekstraksi aset tidak mengubah atau membuat ulang profil vision.';
+  byId('reference-upload-button').disabled = state.snapshot?.referenceWorkerRunning || state.busy.has('reference-upload');
+  byId('reference-extract-status').textContent = state.snapshot?.referenceWorkerRunning ? 'Ekstraksi sedang berjalan…' : '';
+  const [bannerClass, bannerText] = referenceBanner(reference);
+  const banner = byId('reference-banner');
+  banner.hidden = false;
+  banner.className = `reference-banner ${bannerClass}`;
+  banner.textContent = bannerText;
+  // Muat ulang form hanya saat status/hash referensi berubah, agar isian yang sedang diedit tidak tertimpa.
+  const formKey = `${reference.state}:${reference.hash}`;
+  if (state.styleFormKey !== formKey && !state.styleDirty) {
+    state.styleFormKey = formKey;
+    void loadStyleForm();
+  }
 }
+
+const styleFieldSpecs = {
+  caption: [
+    { key: 'fontFamily', label: 'Font', type: 'select', options: () => state.styleForm?.fonts ?? [] },
+    { key: 'fontSizePx', label: 'Ukuran (px)', type: 'number', min: 24, max: 120, step: 1 },
+    { key: 'fontWeight', label: 'Ketebalan', type: 'select', options: () => [400, 600, 700, 800, 900], numeric: true },
+    { key: 'fillColor', label: 'Warna teks', type: 'color' },
+    { key: 'strokeColor', label: 'Warna garis tepi', type: 'color' },
+    { key: 'strokeWidthPx', label: 'Tebal garis tepi', type: 'range', min: 0, max: 12, step: 0.5 },
+    { key: 'topPercent', label: 'Posisi vertikal (%)', type: 'range', min: 40, max: 90, step: 1 },
+    { key: 'shadow', label: 'Bayangan', type: 'checkbox' },
+    { key: 'uppercase', label: 'Huruf kapital', type: 'checkbox' },
+  ],
+  title: [
+    { key: 'enabled', label: 'Tampilkan judul produk di awal', type: 'checkbox' },
+    { key: 'color', label: 'Warna judul', type: 'color' },
+    { key: 'fontSizePx', label: 'Ukuran (px)', type: 'number', min: 32, max: 160, step: 1 },
+    { key: 'topPercent', label: 'Posisi vertikal (%)', type: 'range', min: 5, max: 60, step: 1 },
+    { key: 'durationSeconds', label: 'Durasi (detik)', type: 'range', min: 0.5, max: 10, step: 0.5 },
+  ],
+  grade: [
+    { key: 'contrast', label: 'Kontras', type: 'range', min: 0.8, max: 1.4, step: 0.01 },
+    { key: 'saturation', label: 'Saturasi', type: 'range', min: 0.6, max: 1.6, step: 0.01 },
+    { key: 'brightness', label: 'Kecerahan', type: 'range', min: 0.8, max: 1.2, step: 0.01 },
+    { key: 'shadeTop', label: 'Gelap atas', type: 'range', min: 0, max: 0.7, step: 0.01 },
+    { key: 'shadeBottom', label: 'Gelap bawah', type: 'range', min: 0, max: 0.7, step: 0.01 },
+  ],
+};
+const defaultStyle = {
+  caption: { fontFamily: 'Arial Narrow', fontSizePx: 48, fontWeight: 900, fillColor: '#ffffff', strokeColor: '#090909', strokeWidthPx: 2, shadow: true, topPercent: 71, uppercase: true },
+  title: { enabled: false, color: '#ffe12b', fontSizePx: 88, topPercent: 14, durationSeconds: 3 },
+  grade: { contrast: 1.08, saturation: 1.1, brightness: 1, shadeTop: 0.28, shadeBottom: 0.16 },
+};
+
+function fieldMarkup(group, spec, value) {
+  const id = `style-${group}-${spec.key}`;
+  const name = `${group}.${spec.key}`;
+  if (spec.type === 'checkbox') return `<label class="style-field checkbox"><input type="checkbox" id="${id}" name="${name}" ${value ? 'checked' : ''}><span>${esc(spec.label)}</span></label>`;
+  if (spec.type === 'select') return `<label class="style-field"><span>${esc(spec.label)}</span><select id="${id}" name="${name}">${spec.options().map((option) => `<option value="${esc(option)}" ${String(option) === String(value) ? 'selected' : ''}>${esc(option)}</option>`).join('')}</select></label>`;
+  if (spec.type === 'range') return `<label class="style-field"><span>${esc(spec.label)}<output id="${id}-out">${esc(value)}</output></span><input type="range" id="${id}" name="${name}" min="${spec.min}" max="${spec.max}" step="${spec.step}" value="${esc(value)}"></label>`;
+  return `<label class="style-field"><span>${esc(spec.label)}</span><input type="${spec.type}" id="${id}" name="${name}" ${spec.type === 'number' ? `min="${spec.min}" max="${spec.max}" step="${spec.step}"` : ''} value="${esc(value)}"></label>`;
+}
+
+function fillStyleForm(style) {
+  for (const [group, specs] of Object.entries(styleFieldSpecs)) {
+    byId(`style-fields-${group}`).innerHTML = specs.map((spec) => fieldMarkup(group, spec, style[group]?.[spec.key] ?? defaultStyle[group][spec.key])).join('');
+  }
+  updateStylePreview();
+}
+
+function readStyleForm() {
+  const style = { caption: {}, title: {}, grade: {} };
+  for (const [group, specs] of Object.entries(styleFieldSpecs)) {
+    for (const spec of specs) {
+      const input = byId(`style-${group}-${spec.key}`);
+      if (!input) continue;
+      if (spec.type === 'checkbox') style[group][spec.key] = input.checked;
+      else if (spec.type === 'number' || spec.type === 'range' || spec.numeric) style[group][spec.key] = Number(input.value);
+      else style[group][spec.key] = input.value;
+    }
+  }
+  return style;
+}
+
+function updateStylePreview() {
+  const style = readStyleForm();
+  const preview = byId('style-preview');
+  const scale = preview.clientWidth ? preview.clientWidth / 1080 : 0.25;
+  preview.style.setProperty('--scale', String(scale));
+  const { caption, title, grade } = style;
+  byId('style-preview-frame').style.filter = `contrast(${grade.contrast}) saturate(${grade.saturation})${grade.brightness === 1 ? '' : ` brightness(${grade.brightness})`}`;
+  byId('style-preview-shade').style.background = `linear-gradient(180deg, rgba(8,7,5,${grade.shadeTop}) 0%, transparent 18%, transparent 61%, rgba(5,4,3,${grade.shadeBottom}) 100%)`;
+  const captionNode = byId('style-preview-caption');
+  Object.assign(captionNode.style, {
+    top: `${caption.topPercent}%`, fontFamily: `${caption.fontFamily}, "Arial Narrow", Arial, sans-serif`, fontSize: `${caption.fontSizePx * scale}px`,
+    fontWeight: String(caption.fontWeight), color: caption.fillColor, webkitTextStroke: `${caption.strokeWidthPx * scale}px ${caption.strokeColor}`,
+    textShadow: caption.shadow ? `0 ${3 * scale}px ${7 * scale}px rgba(0,0,0,0.95)` : 'none',
+  });
+  captionNode.textContent = caption.uppercase ? 'CONTOH CAPTION' : 'contoh caption';
+  const titleNode = byId('style-preview-title');
+  titleNode.hidden = !title.enabled;
+  Object.assign(titleNode.style, { top: `${title.topPercent}%`, fontSize: `${title.fontSizePx * scale}px`, color: title.color, webkitTextStroke: `${3 * scale}px #090909` });
+  for (const [group, specs] of Object.entries(styleFieldSpecs)) {
+    for (const spec of specs) if (spec.type === 'range') {
+      const output = byId(`style-${group}-${spec.key}-out`);
+      if (output) output.textContent = String(style[group][spec.key]);
+    }
+  }
+}
+
+function showPreviewFrame(index) {
+  const frames = state.styleForm?.frames ?? [];
+  const image = byId('style-preview-frame');
+  const frame = frames[index];
+  image.hidden = !frame;
+  byId('style-preview-empty').hidden = Boolean(frame);
+  if (frame) image.src = frame.url;
+  document.querySelectorAll('#style-frame-strip button').forEach((button, buttonIndex) => button.classList.toggle('active', buttonIndex === index));
+}
+
+async function loadStyleForm() {
+  try {
+    const form = await api('/api/reference/style');
+    state.styleForm = form;
+    state.styleDirty = false;
+    fillStyleForm(form.renderStyle);
+    const frames = form.frames ?? [];
+    byId('style-frame-strip').innerHTML = frames.map((frame, index) => `<button type="button" data-frame-index="${index}" title="${esc(frame.timeSeconds)} dtk"><img src="${esc(frame.url)}" alt="" loading="lazy"></button>`).join('');
+    showPreviewFrame(Math.min(1, frames.length - 1));
+    const stats = form.colorStats;
+    byId('style-suggestion').textContent = form.suggestion
+      ? `Saran dari ${stats.frameCount} frame (kecerahan ${stats.meanLuma}, kontras ${stats.lumaStdDev}, saturasi ${stats.meanSaturation}): kontras ${form.suggestion.contrast}, saturasi ${form.suggestion.saturation}, kecerahan ${form.suggestion.brightness}.`
+      : 'Saran warna tersedia setelah aset referensi diekstrak.';
+    byId('style-apply-suggestion').disabled = !form.suggestion;
+    const canSave = form.state === 'needs-profile' || form.state === 'ready';
+    byId('style-save-button').disabled = !canSave;
+    byId('reference-form-status').textContent = form.state === 'ready'
+      ? 'Profil aktif · ubah lalu simpan untuk video berikutnya'
+      : form.state === 'needs-profile' ? 'Nilai awal dari profil sebelumnya · perlu konfirmasi' : 'Menunggu aset referensi';
+  } catch (error) {
+    byId('reference-form-status').textContent = error.message;
+  }
+}
+
+byId('style-form').addEventListener('input', () => { state.styleDirty = true; updateStylePreview(); });
+byId('style-frame-strip').addEventListener('click', (event) => {
+  const button = event.target.closest('[data-frame-index]');
+  if (button) showPreviewFrame(Number(button.dataset.frameIndex));
+});
+byId('style-apply-suggestion').addEventListener('click', () => {
+  const suggestion = state.styleForm?.suggestion;
+  if (!suggestion) return;
+  fillStyleForm({ ...readStyleForm(), grade: { ...readStyleForm().grade, ...suggestion } });
+  state.styleDirty = true;
+});
+byId('style-reset-default').addEventListener('click', () => { fillStyleForm(defaultStyle); state.styleDirty = true; });
+byId('style-form').addEventListener('submit', async (event) => {
+  event.preventDefault();
+  setBusy('style', true);
+  byId('style-save-button').disabled = true;
+  try {
+    await api('/api/reference/profile', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ renderStyle: readStyleForm() }) });
+    state.styleDirty = false;
+    state.styleFormKey = '';
+    toast('Gaya referensi dikonfirmasi. Video berikutnya memakai gaya ini.', 'success');
+    await refreshDashboard();
+  } catch (error) {
+    toast(error.message, 'error');
+    byId('style-save-button').disabled = false;
+  } finally { setBusy('style', false); }
+});
+window.addEventListener('resize', updateStylePreview);
 
 function renderActivity(items = []) {
   const unique = new Map();
@@ -308,6 +498,49 @@ async function uploadFiles(files) {
   }
 }
 
+function uploadReference(file) {
+  if (!file) return;
+  const current = state.snapshot?.reference?.sourcePath;
+  const currentName = current ? current.split(/[\\/]/).pop() : null;
+  const question = currentName
+    ? `Ganti video referensi "${currentName}" dengan "${file.name}"? Video lama dipindah ke projects/reference/previous, dan antrean menunggu sampai gaya baru dikonfirmasi.`
+    : `Pasang "${file.name}" sebagai video referensi?`;
+  if (!window.confirm(question)) { byId('reference-file-input').value = ''; return; }
+  const progress = byId('reference-upload-progress');
+  const bar = byId('reference-upload-bar');
+  const setPercent = (value) => { bar.style.width = `${value}%`; byId('reference-upload-value').textContent = `${value}%`; };
+  byId('reference-upload-label').textContent = `Mengunggah ${file.name}`;
+  setPercent(0);
+  progress.classList.remove('hidden');
+  state.busy.add('reference-upload');
+  byId('reference-upload-button').disabled = true;
+  const request = new XMLHttpRequest();
+  request.open('POST', `/api/upload/reference?name=${encodeURIComponent(file.name)}`);
+  request.setRequestHeader('Content-Type', 'application/octet-stream');
+  request.upload.addEventListener('progress', (event) => { if (event.lengthComputable) setPercent(Math.round((event.loaded / event.total) * 100)); });
+  const finish = async (message, type) => {
+    toast(message, type);
+    state.busy.delete('reference-upload');
+    byId('reference-file-input').value = '';
+    setTimeout(() => progress.classList.add('hidden'), 800);
+    await refreshDashboard();
+  };
+  request.addEventListener('load', () => {
+    let payload = {};
+    try { payload = JSON.parse(request.responseText); } catch { /* respons bukan JSON */ }
+    if (request.status >= 200 && request.status < 300) {
+      setPercent(100);
+      state.styleDirty = false;
+      const next = payload.extracting || state.snapshot?.watcherRunning ? 'Frame dan warna sedang disiapkan; konfirmasi gaya di form di bawah.' : 'Jalankan watcher atau klik "Ekstrak ulang aset" untuk menyiapkan frame.';
+      void finish(`Video referensi diganti dengan ${payload.name ?? file.name}. ${next}`, 'success');
+    } else {
+      void finish(payload.error || `Gagal mengunggah ${file.name} (${request.status}).`, 'error');
+    }
+  });
+  request.addEventListener('error', () => { void finish(`Koneksi terputus saat mengunggah ${file.name}.`, 'error'); });
+  request.send(file);
+}
+
 function showView(name) {
   state.activeView = name;
   document.querySelectorAll('.view').forEach((view) => view.classList.toggle('active', view.id === `view-${name}`));
@@ -334,11 +567,13 @@ byId('refresh-button').addEventListener('click', refreshDashboard);
 byId('clear-workspace-button').addEventListener('click', clearWorkspace);
 byId('activity-refresh').addEventListener('click', refreshDashboard);
 byId('output-search').addEventListener('input', (event) => { state.outputQuery = event.target.value.trim().toLowerCase(); renderOutputs(state.snapshot?.outputs ?? []); });
+byId('reference-upload-button').addEventListener('click', () => byId('reference-file-input').click());
+byId('reference-file-input').addEventListener('change', (event) => uploadReference(event.target.files[0]));
 byId('reference-extract-button').addEventListener('click', async () => {
   setBusy('reference', true);
   try {
     await api('/api/reference/extract-assets', { method: 'POST' });
-    toast('Ekstraksi metadata, frame, dan audio referensi dimulai.', 'success');
+    toast('Ekstraksi frame, audio, dan statistik warna referensi dimulai.', 'success');
     await refreshDashboard();
   } catch (error) { toast(error.message, 'error'); }
   finally { setBusy('reference', false); }

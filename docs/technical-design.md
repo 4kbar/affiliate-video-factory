@@ -25,7 +25,7 @@ Aplikasi menggunakan Node.js/TypeScript, SQLite, FFmpeg/FFprobe, Remotion, dan f
 - Tidak ada autentikasi, multi-tenant, worker remote, atau kontrol GPU cluster.
 - Fitur cover video sudah tidak ada.
 - Tidak ada integrasi publikasi ke marketplace atau media sosial.
-- Profil gaya referensi reference_profile.json harus disediakan sebagai input. Ekstraksi aset referensi hanya membuat metadata/frame/audio, bukan profil vision otomatis.
+- Gaya render referensi dibuat semi-otomatis: warna diukur lokal dari frame sampel, sedangkan caption, judul, dan color grade dikonfirmasi operator di dashboard. Tidak ada analisis vision/AI otomatis.
 
 ## 3. Pengguna dan kebutuhan
 
@@ -133,7 +133,17 @@ sequenceDiagram
 - Subtitle dibuat satu kata per kartu berdasarkan word timestamps.
 - Confidence rendah menjadi review flag, tetapi caption tetap dirender agar subtitle tidak hilang.
 - Nama produk berasal dari pencocokan kata/regex transkripsi. Bila tidak dikenali, sistem memakai label PRODUK; ini bukan pengenalan visual.
-- reference_profile.json menyediakan panduan gaya/warna/caption. Perintah analyze:reference hanya mengekstrak aset, bukan menghasilkan profil tersebut.
+- reference_profile.json menyediakan panduan gaya/warna/caption dan blok renderStyle terstruktur (caption, title, grade). Planner menyalin renderStyle ke field style di editing plan, sehingga render memakai gaya saat plan dibuat walau referensi diganti kemudian. Profil lama tanpa renderStyle memakai nilai default yang sama dengan tampilan sebelumnya.
+
+### 5.3a Mengganti video referensi
+
+- Video referensi aktif adalah satu-satunya file video langsung di projects/reference/ (nama bebas). Bila kosong atau lebih dari satu, antrean ditahan.
+- Cara termudah mengganti: tombol "Ganti video referensi" di halaman Video Referensi. File diunggah ke analysis/incoming/ (diabaikan watcher), video lama dipindah ke projects/reference/previous/<waktu>_<nama>, lalu file baru dipindah masuk. Bila watcher tidak berjalan, dashboard langsung menjalankan analyze:reference dan memulihkan gaya yang pernah dikonfirmasi.
+- Watcher memantau projects/reference/. Setelah file stabil (FILE_STABILITY_MS × FILE_STABLE_SAMPLES), watcher menjalankan analyze:reference: frame sampel, audio, dan statistik warna (luma rata-rata, sebaran luma, saturasi) ditulis ke reference_assets.json. Hash video di-cache di reference_fingerprint.json berdasarkan ukuran dan mtime.
+- Selama hash profil tidak cocok dengan video aktif, job antre tidak diambil dan diberi stage awaiting-reference-profile. Percobaan job tidak berkurang.
+- Operator membuka Video Referensi di dashboard, menyesuaikan gaya dengan pratinjau frame referensi (tersedia tombol saran warna terukur), lalu menyimpan. Antrean berjalan lagi pada siklus watcher berikutnya.
+- Setiap profil yang dikonfirmasi diarsipkan di analysis/history/<sha256>/. Bila referensi lama dipakai lagi, profilnya dipulihkan otomatis tanpa konfirmasi ulang.
+- Mode run dan retry-failed berhenti dengan peringatan bila referensi belum siap.
 
 ### 5.4 Render dan audio
 
@@ -185,12 +195,16 @@ Default: maksimum 3 percobaan, delay dasar 10 detik dan berlipat dua untuk setia
 | GET /api/status | Snapshot watcher, worker, jumlah/daftar job, raw/output, dan referensi. |
 | GET /api/activity | Aktivitas terbaru untuk dashboard. |
 | GET /api/qa/:jobId | Laporan QA job bila path laporan valid. |
+| POST /api/upload/reference?name=<filename> | Mengganti video referensi aktif; video lama dipindah ke projects/reference/previous. Ditolak (409) saat ekstraksi referensi berjalan. |
 | POST /api/upload/raw?name=<filename> | Menerima bytes request ke raw. Maksimum 8 GB, ekstensi dibatasi, nama bentrok mendapat suffix. |
 | POST /api/pipeline/watch/start | Menjalankan watcher. |
 | POST /api/pipeline/watch/stop | Menghentikan watcher secara teratur setelah job aktif. |
 | POST /api/queue/run | Scan raw dan jalankan antrean, termasuk menunggu retry terjadwal. |
 | POST /api/queue/retry-failed | Reset semua job failed dan proses ulang; ditolak bila watcher berjalan. |
-| POST /api/reference/extract-assets | Ekstraksi metadata/frame/audio referensi; bukan pembuatan profil vision. |
+| POST /api/reference/extract-assets | Ekstraksi metadata, frame, audio, dan statistik warna video referensi aktif. |
+| GET /api/reference/style | Nilai awal form gaya, saran color grade terukur, daftar frame sampel, dan font yang tersedia. |
+| POST /api/reference/profile | Menyimpan gaya render yang dikonfirmasi (divalidasi zod); mengarsipkan profil sebelumnya. Ditolak bila aset referensi belum cocok. |
+| GET /media/reference-frame/:name | Frame sampel referensi (frame-NNNs.jpg) untuk pratinjau. |
 | POST /api/workspace/clear | Menghapus data produksi dan history jika worker berhenti; mempertahankan projects/reference. |
 | GET /media/reference | Streaming video referensi dengan dukungan byte range. |
 | GET /media/output/:filename | Streaming output dengan validasi filename dan dukungan byte range. |
@@ -206,7 +220,7 @@ API ditujukan untuk dashboard lokal. Belum ada autentikasi, authorization, atau 
 | npm run queue:run | Menjalankan antrean sampai job/retry tertunda selesai. |
 | npm run queue:status | Mencetak status antrean dari SQLite. |
 | npm run queue:retry-failed | Reset semua job failed dan menjalankan antrean. |
-| npm run analyze:reference | Mengekstrak aset video referensi. |
+| npm run analyze:reference | Mengekstrak aset video referensi aktif (atau path argumen), termasuk statistik warna. |
 | npm run analyze:footage | Analisis satu raw berargumen atau semua raw bila tanpa argumen. |
 | npm run plan:edit -- <slug> | Membuat plan dari analisis dan profil referensi. |
 | npm run render:planned | Render plan pilihan secara manual. |
@@ -243,8 +257,11 @@ Indeks unik menggunakan pasangan source_path dan source_hash. Indeks antrean men
 | --- | --- |
 | projects/raw/ | File sumber, read-only selama pipeline. |
 | projects/reference/ | Data referensi; dipertahankan oleh clear workspace. |
-| projects/reference/analysis/reference_assets.json | Metadata fingerprint, media, dan hasil ekstraksi. |
-| projects/reference/analysis/reference_profile.json | Profil referensi yang dibaca planner; tidak dibuat oleh ekstraksi aset. |
+| projects/reference/analysis/reference_assets.json | Metadata fingerprint, media, hasil ekstraksi, dan statistik warna. |
+| projects/reference/analysis/reference_profile.json | Profil referensi yang dibaca planner, termasuk renderStyle hasil konfirmasi dashboard. |
+| projects/reference/analysis/reference_fingerprint.json | Cache hash video referensi aktif (ukuran + mtime). |
+| projects/reference/analysis/history/<sha256>/ | Arsip profil per video referensi untuk pemulihan otomatis. |
+| projects/reference/previous/ | Video referensi lama yang diganti lewat dashboard; boleh dihapus manual. |
 | projects/footage_analysis/<slug>/ | footage_analysis.json, WAV, dan frame JPEG. |
 | projects/editing_plans/<slug>/ | Editing plan tervalidasi. |
 | output/ | Render intermediate, staging, temp, dan WAV QA sementara. |
@@ -306,7 +323,7 @@ npm run db:init
 npm run setup:footage-analyzer
 ```
 
-Pastikan FFmpeg/FFprobe ada di PATH atau konfigurasi path yang tepat. Siapkan video referensi dan reference_profile.json di projects/reference/analysis/, kemudian letakkan raw video di projects/raw/.
+Pastikan FFmpeg/FFprobe ada di PATH atau konfigurasi path yang tepat. Letakkan satu video referensi di projects/reference/, konfirmasi gayanya di halaman Video Referensi, kemudian letakkan raw video di projects/raw/.
 
 ### Menjalankan aplikasi
 
@@ -339,11 +356,10 @@ Buka http://127.0.0.1:4173. Mulai watcher untuk pemrosesan kontinu atau jalankan
 Rekomendasi berikut bukan kapabilitas yang telah tersedia:
 
 1. Editor transkrip/subtitle dengan persetujuan manual per kata/segmen.
-2. Validasi schema/version untuk reference_profile.json beserta pesan operator yang jelas.
-3. Retry satu job dan pembatalan job antre secara eksplisit.
-4. Metrik waktu tiap tahap dan ukuran artefak untuk perencanaan kapasitas.
-5. Mekanisme backup/restore DB dan metadata referensi.
-6. Jika dashboard perlu diakses dari komputer lain, rancang autentikasi, TLS, authorization, dan limit upload sebelum membuka bind ke jaringan.
+2. Retry satu job dan pembatalan job antre secara eksplisit.
+3. Metrik waktu tiap tahap dan ukuran artefak untuk perencanaan kapasitas.
+4. Mekanisme backup/restore DB dan metadata referensi.
+5. Jika dashboard perlu diakses dari komputer lain, rancang autentikasi, TLS, authorization, dan limit upload sebelum membuka bind ke jaringan.
 7. Integrasi vision/LLM hanya jika kebutuhan, privasi data, biaya, dan fallback sudah ditentukan.
 
 ## 15. Referensi kode

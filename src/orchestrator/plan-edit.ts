@@ -2,6 +2,8 @@ import { mkdir, readFile, writeFile } from 'node:fs/promises';
 import { basename, join, relative, resolve } from 'node:path';
 import { logger } from '../utils/logger.js';
 import { editingPlanSchema } from './editing-plan-schema.js';
+import { renderStyleFromProfile } from '../reference/reference-state.ts';
+import type { RenderStyle } from '../../remotion/src/render-style.ts';
 
 type Word = { start: number; end: number; text: string; probability: number };
 type TranscriptSegment = { start: number; end: number; text: string; words?: Word[] };
@@ -16,16 +18,17 @@ type FootageAnalysis = {
 };
 type ReferenceProfile = {
   source: { path: string; sha256: string };
-  visualStyle: { colorGrade: { matchGuidance: string } };
-  textStyle: {
-    spokenCaptions: { fontStyle: string; fill: string; outline: string; backgroundBox: boolean; placement: string; typicalWordsPerCard: string };
+  visualStyle?: { colorGrade?: { matchGuidance?: string } };
+  textStyle?: {
+    spokenCaptions?: { fontStyle?: string; fill?: string; outline?: string; placement?: string };
   };
-  contentProfile: { demonstrationBeats: Array<{ approximateTimeSeconds: number; description: string }> };
+  contentProfile?: { demonstrationBeats?: Array<{ approximateTimeSeconds: number; description: string }> };
+  renderStyle?: unknown;
 };
 
 function referenceMatch(label: string, reference: ReferenceProfile): { beat: string; reason: string } {
   const normalized = label.toLowerCase();
-  const beats = reference.contentProfile.demonstrationBeats;
+  const beats = reference.contentProfile?.demonstrationBeats ?? [];
   const pick = (index: number) => beats[Math.min(index, beats.length - 1)]?.description ?? 'Continuous product demonstration';
   if (normalized.includes('introduce')) return { beat: pick(0), reason: 'Use the reference opening product hero framing while keeping the product from the raw footage visible.' };
   if (normalized.includes('lock') || normalized.includes('unlock')) return { beat: pick(2), reason: 'Match the reference close-up feature demonstration and short caption rhythm.' };
@@ -35,7 +38,7 @@ function referenceMatch(label: string, reference: ReferenceProfile): { beat: str
   return { beat: pick(1), reason: 'Use the reference presenter-led demonstration pace and preserve the original product context.' };
 }
 
-function buildCaptions(analysis: FootageAnalysis) {
+function buildCaptions(analysis: FootageAnalysis, style: RenderStyle) {
   const trimStart = analysis.trimRecommendation.startSeconds;
   const trimEnd = analysis.trimRecommendation.endSeconds;
   const reviewNotes = [...(analysis.transcription.reviewNotes ?? []), ...(analysis.manualReviewNotes ?? [])];
@@ -64,7 +67,7 @@ function buildCaptions(analysis: FootageAnalysis) {
         sourceEndSeconds: Number(end.toFixed(3)),
         timelineStartSeconds: Number((start - trimStart).toFixed(3)),
         timelineEndSeconds: Number((end - trimStart).toFixed(3)),
-        text: wordText.toLocaleUpperCase('id-ID'),
+        text: style.caption.uppercase ? wordText.toLocaleUpperCase('id-ID') : wordText,
         wordCount: 1,
         confidence: Number(word.probability.toFixed(3)),
         needsManualReview: reviewReasons.length > 0,
@@ -99,6 +102,8 @@ async function createEditingPlan(slug: string) {
   const referencePath = resolve('projects/reference/analysis/reference_profile.json');
   const footage = JSON.parse(await readFile(footagePath, 'utf8')) as FootageAnalysis;
   const reference = JSON.parse(await readFile(referencePath, 'utf8')) as ReferenceProfile;
+  const style = renderStyleFromProfile(reference);
+  const spoken = reference.textStyle?.spokenCaptions;
   const start = footage.trimRecommendation.startSeconds;
   const end = footage.trimRecommendation.endSeconds;
   const duration = footage.trimRecommendation.durationSeconds;
@@ -168,17 +173,18 @@ async function createEditingPlan(slug: string) {
     productTitle,
     subtitles: {
       language: footage.transcription.language,
-      referenceStyle: `${reference.textStyle.spokenCaptions.fontStyle}; ${reference.textStyle.spokenCaptions.fill} uppercase text with ${reference.textStyle.spokenCaptions.outline}; no background box`,
-      placement: reference.textStyle.spokenCaptions.placement,
-      entries: buildCaptions(footage),
+      referenceStyle: spoken?.fontStyle && spoken.fill && spoken.outline
+        ? `${spoken.fontStyle}; ${spoken.fill} text with ${spoken.outline}; no background box`
+        : `${style.caption.fontFamily} ${style.caption.fontSizePx}px, ${style.caption.fillColor} fill, ${style.caption.strokeWidthPx}px ${style.caption.strokeColor} stroke`,
+      placement: spoken?.placement ?? `top edge at about ${style.caption.topPercent}% of the frame height`,
+      entries: buildCaptions(footage, style),
       holdUntilReviewed: false,
     },
     colorGrade: {
-      referenceGuidance: reference.visualStyle.colorGrade.matchGuidance,
+      referenceGuidance: reference.visualStyle?.colorGrade?.matchGuidance ?? 'Follow the confirmed render style from the reference profile.',
       adjustments: [
-        'Raise contrast moderately while keeping detail in the black tablet screen and shirt shadows.',
-        'Increase saturation moderately; retain the raw footage warm skin and yellow shirt without forcing the reference green wall into the scene.',
-        'Keep highlights warm and add only a subtle vignette if it does not darken the presenter or tablet controls.',
+        `Contrast x${style.grade.contrast}, saturation x${style.grade.saturation}, brightness x${style.grade.brightness} from the reference render style.`,
+        `Top shade ${style.grade.shadeTop} and bottom shade ${style.grade.shadeBottom}; keep the product and presenter readable.`,
       ],
     },
     audio: {
@@ -191,10 +197,11 @@ async function createEditingPlan(slug: string) {
     manualReviewNotes: manualNotes.map((note) => ({ startSeconds: note.start, endSeconds: note.end, reason: note.reason })),
     constraints: [
       'Keep the raw video read-only; render from the recommended source range.',
-      'The reference demonstrates a phone gimbal while the raw clip demonstrates an LCD writing tablet; transfer only visual style and pacing, never reference product content.',
+      'Transfer only visual style and pacing from the reference; never copy the reference product content into this video.',
       'Render all word-timed captions; preserve low-confidence notes for manual review.',
       'Scene boundaries describe demonstration beats within one continuous shot; do not add cuts at those boundaries.',
     ],
+    style,
   };
 
   const validated = editingPlanSchema.parse(plan);

@@ -5,6 +5,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { promisify } from 'node:util';
 import { editingPlanSchema } from './editing-plan-schema.ts';
+import { defaultRenderStyle } from '../../remotion/src/render-style.ts';
 import { applyPcm16WavGainWithPeakCompression } from '../utils/pcm-gain-compressor.ts';
 
 const execFileAsync = promisify(execFile);
@@ -78,6 +79,9 @@ const main = async () => {
     sourceStartSeconds: 0,
     sourceEndSeconds: plan.timeline.durationSeconds,
     captions,
+    // Gaya dari plan (disalin dari profil referensi saat planning); plan lama memakai tampilan default.
+    style: plan.style ?? defaultRenderStyle(),
+    openingTitleText: plan.productTitle,
   };
   await writeFile(propsPath, JSON.stringify(props, null, 2), 'utf8');
 

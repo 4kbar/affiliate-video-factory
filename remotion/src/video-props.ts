@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import { renderStyleSchema } from './render-style.ts';
 
 export const videoPropsSchema = z.object({
   title: z.string().min(1).default('Affiliate Video Factory'),
@@ -17,6 +18,9 @@ export const videoPropsSchema = z.object({
     endSeconds: z.number().positive(),
     text: z.string().min(1),
   })).default([]),
+  style: renderStyleSchema,
+  // Judul pembuka hanya tampil bila style.title.enabled bernilai true.
+  openingTitleText: z.string().min(1).optional(),
 });
 
 export type VideoProps = z.infer<typeof videoPropsSchema>;

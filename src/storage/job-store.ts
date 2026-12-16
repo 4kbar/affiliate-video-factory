@@ -142,6 +142,15 @@ export class JobStore {
     `).all() as Array<Record<string, unknown>>;
   }
 
+  /** Ubah label stage job yang sedang antre tanpa memakan percobaan; dipakai saat menunggu profil referensi. */
+  relabelQueued(fromStage: string | null, toStage: string): number {
+    return this.database.prepare(`
+      UPDATE video_jobs
+      SET stage = ?, updated_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now')
+      WHERE status = 'queued' AND stage != ? AND (? IS NULL OR stage = ?)
+    `).run(toStage, toStage, fromStage, fromStage).changes.valueOf() as number;
+  }
+
   requeueFailed(): number {
     return this.database.prepare(`
       UPDATE video_jobs

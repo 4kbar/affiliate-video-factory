@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import { renderStyleSchema } from '../../remotion/src/render-style.ts';
 
 const timeRangeSchema = z.object({
   startSeconds: z.number().nonnegative(),
@@ -80,6 +81,8 @@ export const editingPlanSchema = z.object({
   reviewFlags: z.array(z.object({ source: z.enum(['transcription', 'manual', 'word-confidence']), startSeconds: z.number().nonnegative(), endSeconds: z.number().positive(), reason: z.string().min(1) })),
   manualReviewNotes: z.array(z.object({ startSeconds: z.number().nonnegative(), endSeconds: z.number().positive(), reason: z.string().min(1) })),
   constraints: z.array(z.string().min(1)),
+  // Salinan gaya render dari profil referensi saat plan dibuat. Plan lama tanpa field ini memakai tampilan default.
+  style: renderStyleSchema.optional(),
 }).strict();
 
 export type EditingPlan = z.infer<typeof editingPlanSchema>;

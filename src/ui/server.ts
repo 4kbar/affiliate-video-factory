@@ -3,7 +3,8 @@ import { spawn, type ChildProcess } from 'node:child_process';
 import { createWriteStream } from 'node:fs';
 import { existsSync } from 'node:fs';
 import { createReadStream } from 'node:fs';
-import { mkdir, readFile, readdir, rm, stat, unlink, writeFile } from 'node:fs/promises';
+import { mkdir, readFile, readdir, rename, rm, stat, unlink, writeFile } from 'node:fs/promises';
+import { randomUUID } from 'node:crypto';
 import { basename, extname, isAbsolute, relative, resolve, sep, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { Transform } from 'node:stream';
@@ -12,6 +13,11 @@ import { loadEnv } from '../config/env.js';
 import { initializeDatabase } from '../storage/database.js';
 import { JobStore } from '../storage/job-store.js';
 import { logger } from '../utils/logger.js';
+import {
+  archiveCurrentProfile, buildConfirmedProfile, findReferenceCandidates, getReferenceStatus, readJson, referencePaths, renderStyleFromProfile, restoreArchivedProfile,
+  suggestGrade, writeJsonAtomic, type ReferenceAssetsFile, type ReferenceProfileFile,
+} from '../reference/reference-state.ts';
+import { captionFonts, renderStyleSchema } from '../../remotion/src/render-style.ts';
 
 const root = resolve(dirnameFromUrl(import.meta.url), '..', '..');
 const staticDirectory = join(root, 'ui');
@@ -32,6 +38,7 @@ const database = initializeDatabase();
 const jobs = new JobStore(database);
 const childProcesses = new Map<string, ChildProcess>();
 const activity: Array<{ timestamp: string; level: string; message: string }> = [];
+const referenceLocations = referencePaths(root);
 const productionDirectories = [rawDirectory, outputDirectory, qaDirectory, footageAnalysisDirectory, editingPlansDirectory, productionOutputDirectory];
 
 function dirnameFromUrl(url: string): string {
@@ -155,24 +162,97 @@ async function streamVideo(request: IncomingMessage, response: ServerResponse, f
 }
 
 async function getReferenceInfo() {
-  const profilePath = join(referenceDirectory, 'analysis', 'reference_profile.json');
-  const assetsPath = join(referenceDirectory, 'analysis', 'reference_assets.json');
-  const profile = await readFile(profilePath, 'utf8').then((raw) => JSON.parse(raw) as Record<string, any>).catch(() => null);
-  const assets = await readFile(assetsPath, 'utf8').then((raw) => JSON.parse(raw) as Record<string, any>).catch(() => null);
-  const sourceRelativePath = typeof profile?.source?.path === 'string' ? profile.source.path : 'projects/reference/reference.MP4';
-  const sourcePath = safeWithin(root, join(root, sourceRelativePath));
-  const sourceExists = Boolean(sourcePath && existsSync(sourcePath));
+  let status = await getReferenceStatus(referenceLocations);
+  // Watcher memulihkan gaya yang pernah dikonfirmasi; tanpa watcher, dashboard melakukannya sendiri.
+  if (status.state === 'needs-profile' && status.archivedProfileAvailable && status.sha256 && status.activeFile && !isRunning('watch') && !isRunning('reference')) {
+    if (await restoreArchivedProfile(referenceLocations, status.sha256, status.activeFile)) {
+      addActivity('success', 'Gaya referensi yang pernah dikonfirmasi dipakai lagi');
+      status = await getReferenceStatus(referenceLocations);
+    }
+  }
+  const profile = await readJson<ReferenceProfileFile>(referenceLocations.profilePath);
+  const assets = await readJson<ReferenceAssetsFile>(referenceLocations.assetsPath);
+  const profileMatches = status.state === 'ready';
+  const waitingJobs = jobs.list().filter((job) => job.status === 'queued' && job.stage === 'awaiting-reference-profile').length;
   return {
+    state: status.state,
+    candidates: status.candidates,
     profileAvailable: Boolean(profile),
+    profileMatches,
     assetsAvailable: Boolean(assets),
-    sourcePath: sourceRelativePath,
-    sourceExists,
-    durationSeconds: profile?.source?.durationSeconds ?? assets?.media?.durationSeconds ?? null,
-    styleSummary: profile?.visualStyle?.colorGrade?.matchGuidance ?? profile?.visualStyle?.colorGrade?.description ?? null,
-    captionStyle: profile?.textStyle?.spokenCaptions?.fontStyle ?? null,
-    titleStyle: profile?.textStyle?.openingTitle?.headlineStyle ?? null,
-    hash: profile?.source?.sha256 ?? null,
+    assetsMatch: status.state === 'ready' || status.state === 'needs-profile',
+    sourcePath: status.activeFile ?? status.candidates[0] ?? null,
+    sourceExists: Boolean(status.activeFile),
+    durationSeconds: (profileMatches ? profile?.source?.durationSeconds : null) ?? assets?.media?.durationSeconds ?? null,
+    styleSummary: profileMatches ? (profile?.visualStyle?.colorGrade?.matchGuidance ?? profile?.visualStyle?.colorGrade?.description ?? null) : null,
+    captionStyle: profileMatches ? (profile?.textStyle?.spokenCaptions?.fontStyle ?? null) : null,
+    titleStyle: profileMatches ? (profile?.textStyle?.openingTitle?.headlineStyle ?? null) : null,
+    hash: status.sha256,
+    confirmedAt: profileMatches ? (profile?.analysis?.confirmedAt ?? null) : null,
+    waitingJobs,
   };
+}
+
+async function readRequestJson(request: IncomingMessage, limitBytes = 64 * 1024): Promise<unknown> {
+  let size = 0;
+  const chunks: Buffer[] = [];
+  for await (const chunk of request) {
+    size += (chunk as Buffer).length;
+    if (size > limitBytes) throw new Error('Request body is too large.');
+    chunks.push(chunk as Buffer);
+  }
+  return JSON.parse(Buffer.concat(chunks).toString('utf8') || '{}');
+}
+
+/** Data untuk form gaya: nilai awal, saran warna terukur, dan frame sampel untuk pratinjau. */
+async function getReferenceStyleForm() {
+  const status = await getReferenceStatus(referenceLocations);
+  const profile = await readJson<ReferenceProfileFile>(referenceLocations.profilePath);
+  const assets = await readJson<ReferenceAssetsFile>(referenceLocations.assetsPath);
+  const assetsMatch = status.state === 'ready' || status.state === 'needs-profile';
+  return {
+    state: status.state,
+    // Untuk referensi baru, nilai awal diambil dari profil sebelumnya agar operator cukup menyesuaikan.
+    renderStyle: renderStyleFromProfile(profile),
+    suggestion: assetsMatch ? suggestGrade(assets?.colorStats) : null,
+    colorStats: assetsMatch ? (assets?.colorStats ?? null) : null,
+    frames: assetsMatch
+      ? (assets?.extracted?.sampledFrames ?? []).map((frame) => ({ timeSeconds: frame.timeSeconds, url: `/media/reference-frame/${encodeURIComponent(frame.path.split('/').at(-1) ?? '')}` }))
+      : [],
+    fonts: captionFonts,
+  };
+}
+
+async function saveReferenceProfile(request: IncomingMessage, response: ServerResponse): Promise<void> {
+  const status = await getReferenceStatus(referenceLocations);
+  if (!status.activeFile || !status.sha256 || (status.state !== 'needs-profile' && status.state !== 'ready')) {
+    sendJson(response, 409, { error: status.state === 'needs-assets'
+      ? 'Aset referensi belum diekstrak. Tunggu watcher selesai atau klik Ekstrak ulang aset.'
+      : 'Belum ada tepat satu video referensi aktif di projects/reference.' });
+    return;
+  }
+  const body = await readRequestJson(request) as { renderStyle?: unknown };
+  const parsed = renderStyleSchema.safeParse(body.renderStyle ?? {});
+  if (!parsed.success) {
+    sendJson(response, 400, { error: 'Nilai gaya tidak valid.', issues: parsed.error.issues.map((issue) => `${issue.path.join('.')}: ${issue.message}`) });
+    return;
+  }
+  const previous = await readJson<ReferenceProfileFile>(referenceLocations.profilePath);
+  const assets = await readJson<ReferenceAssetsFile>(referenceLocations.assetsPath);
+  await archiveCurrentProfile(referenceLocations);
+  const profile = buildConfirmedProfile({
+    activeFile: status.activeFile,
+    sha256: status.sha256,
+    assets,
+    previous,
+    renderStyle: parsed.data,
+    confirmedAt: new Date().toISOString(),
+  });
+  await writeJsonAtomic(referenceLocations.profilePath, profile);
+  await archiveCurrentProfile(referenceLocations);
+  addActivity('success', 'Profil gaya referensi dikonfirmasi; job yang menunggu akan dilanjutkan');
+  logger.info({ reference: status.activeFile }, 'Reference style profile confirmed in dashboard');
+  sendJson(response, 200, { saved: true, renderStyle: parsed.data });
 }
 
 async function getDashboardStatus() {
@@ -219,21 +299,91 @@ async function getDashboardStatus() {
   };
 }
 
-async function uploadRaw(request: IncomingMessage, response: ServerResponse, url: URL): Promise<void> {
-  const requestedName = url.searchParams.get('name') ?? '';
+/** Menulis body request ke file baru dengan batas ukuran; file dihapus lagi bila gagal. */
+async function receiveUpload(request: IncomingMessage, destination: string): Promise<number> {
+  let sizeBytes = 0;
+  const sizeGuard = new Transform({
+    transform(chunk: Buffer, _encoding, callback) {
+      sizeBytes += chunk.length;
+      if (sizeBytes > maxUploadBytes) callback(new Error('UPLOAD_LIMIT'));
+      else callback(null, chunk);
+    },
+  });
+  try {
+    await pipeline(request, sizeGuard, createWriteStream(destination, { flags: 'wx' }));
+    if (sizeBytes === 0) throw new Error('The uploaded file was empty.');
+    return sizeBytes;
+  } catch (error) {
+    await unlink(destination).catch(() => undefined);
+    throw error;
+  }
+}
+
+function sendUploadError(response: ServerResponse, error: unknown, fallback: string): void {
+  if (error instanceof Error && error.message === 'UPLOAD_LIMIT') sendJson(response, 413, { error: 'Maximum upload size is 8 GB per video.' });
+  else sendJson(response, 500, { error: error instanceof Error ? error.message : fallback });
+}
+
+function validateUploadName(requestedName: string, response: ServerResponse, request: IncomingMessage): boolean {
   if (!requestedName || requestedName !== basename(requestedName) || /[\\/\0]/.test(requestedName)) {
     sendJson(response, 400, { error: 'Invalid filename.' });
-    return;
+    return false;
   }
   if (!allowedExtensions.has(extname(requestedName).toLowerCase())) {
     sendJson(response, 415, { error: 'Unsupported video type.' });
-    return;
+    return false;
   }
-  const contentLength = Number(request.headers['content-length'] ?? 0);
-  if (contentLength > maxUploadBytes) {
+  if (Number(request.headers['content-length'] ?? 0) > maxUploadBytes) {
     sendJson(response, 413, { error: 'Maximum upload size is 8 GB per video.' });
+    return false;
+  }
+  return true;
+}
+
+/**
+ * Mengganti video referensi: file diunggah dulu ke folder analysis/incoming (diabaikan watcher),
+ * video lama dipindah ke projects/reference/previous, lalu file baru dipindah masuk dalam satu rename.
+ */
+async function uploadReference(request: IncomingMessage, response: ServerResponse, url: URL): Promise<void> {
+  const requestedName = url.searchParams.get('name') ?? '';
+  if (!validateUploadName(requestedName, response, request)) return;
+  if (isRunning('reference')) {
+    sendJson(response, 409, { error: 'Ekstraksi referensi sedang berjalan; tunggu selesai sebelum mengganti video.' });
     return;
   }
+  const incomingDirectory = join(referenceLocations.analysisDirectory, 'incoming');
+  const previousDirectory = join(referenceLocations.referenceDirectory, 'previous');
+  await mkdir(incomingDirectory, { recursive: true });
+  const incomingPath = join(incomingDirectory, `${randomUUID()}.part`);
+  let sizeBytes: number;
+  try {
+    sizeBytes = await receiveUpload(request, incomingPath);
+  } catch (error) {
+    sendUploadError(response, error, 'Upload failed.');
+    return;
+  }
+  try {
+    const previous = await findReferenceCandidates(referenceLocations);
+    const stamp = new Date().toISOString().replace(/[:.]/g, '-');
+    if (previous.length) await mkdir(previousDirectory, { recursive: true });
+    for (const oldPath of previous) await rename(oldPath, join(previousDirectory, `${stamp}_${basename(oldPath)}`));
+    const destination = join(referenceLocations.referenceDirectory, requestedName);
+    await rename(incomingPath, destination);
+    const moved = previous.map((oldPath) => basename(oldPath));
+    addActivity('success', `Video referensi diganti dengan ${requestedName}`);
+    logger.info({ file: relative(root, destination), sizeBytes, archived: moved }, 'Reference video uploaded through dashboard');
+    // Watcher menyiapkan referensi sendiri; tanpa watcher, dashboard langsung mengekstrak aset.
+    const extracting = !isRunning('watch') && spawnTask('reference', join(root, 'src', 'orchestrator', 'analyze-reference.ts'), [destination]);
+    sendJson(response, 201, { name: requestedName, sizeBytes, archived: moved, extracting });
+  } catch (error) {
+    await unlink(incomingPath).catch(() => undefined);
+    sendUploadError(response, error, 'Gagal memasang video referensi baru.');
+  }
+}
+
+async function uploadRaw(request: IncomingMessage, response: ServerResponse, url: URL): Promise<void> {
+  const requestedName = url.searchParams.get('name') ?? '';
+  if (!validateUploadName(requestedName, response, request)) return;
   await mkdir(rawDirectory, { recursive: true });
   const safePath = safeWithin(rawDirectory, join(rawDirectory, requestedName));
   if (!safePath) {
@@ -248,24 +398,13 @@ async function uploadRaw(request: IncomingMessage, response: ServerResponse, url
     destination = join(rawDirectory, `${parsedName} (${suffix})${extension}`);
     suffix += 1;
   }
-  let sizeBytes = 0;
-  const sizeGuard = new Transform({
-    transform(chunk: Buffer, _encoding, callback) {
-      sizeBytes += chunk.length;
-      if (sizeBytes > maxUploadBytes) callback(new Error('UPLOAD_LIMIT'));
-      else callback(null, chunk);
-    },
-  });
   try {
-    await pipeline(request, sizeGuard, createWriteStream(destination, { flags: 'wx' }));
-    if (sizeBytes === 0) throw new Error('The uploaded file was empty.');
+    const sizeBytes = await receiveUpload(request, destination);
     sendJson(response, 201, { name: basename(destination), sizeBytes, message: 'Uploaded to projects/raw.' });
     addActivity('success', `Uploaded ${basename(destination)} to the raw folder`);
     logger.info({ file: relative(root, destination), sizeBytes }, 'Raw video uploaded through dashboard');
   } catch (error) {
-    await unlink(destination).catch(() => undefined);
-    if (error instanceof Error && error.message === 'UPLOAD_LIMIT') sendJson(response, 413, { error: 'Maximum upload size is 8 GB per video.' });
-    else sendJson(response, 500, { error: error instanceof Error ? error.message : 'Upload failed.' });
+    sendUploadError(response, error, 'Upload failed.');
   }
 }
 
@@ -339,9 +478,29 @@ const server = createServer(async (request, response) => {
       else sendJson(response, 200, report);
       return;
     }
+    if (request.method === 'GET' && url.pathname === '/api/reference/style') {
+      sendJson(response, 200, await getReferenceStyleForm());
+      return;
+    }
+    if (request.method === 'POST' && url.pathname === '/api/reference/profile') {
+      await saveReferenceProfile(request, response);
+      return;
+    }
+    if (request.method === 'GET' && url.pathname.startsWith('/media/reference-frame/')) {
+      const name = decodeURIComponent(url.pathname.slice('/media/reference-frame/'.length));
+      const framePath = /^frame-\d+s\.jpg$/.test(name) ? safeWithin(referenceLocations.analysisDirectory, join(referenceLocations.analysisDirectory, 'frames', name)) : null;
+      if (!framePath || !existsSync(framePath)) {
+        response.writeHead(404);
+        response.end();
+        return;
+      }
+      response.writeHead(200, { 'Content-Type': 'image/jpeg', 'Cache-Control': 'no-cache' });
+      createReadStream(framePath).pipe(response);
+      return;
+    }
     if (request.method === 'GET' && url.pathname === '/media/reference') {
       const reference = await getReferenceInfo();
-      const filePath = safeWithin(referenceDirectory, join(root, reference.sourcePath));
+      const filePath = reference.sourcePath ? safeWithin(referenceDirectory, join(root, reference.sourcePath)) : null;
       if (!filePath || !reference.sourceExists) {
         response.writeHead(404);
         response.end();
@@ -364,6 +523,10 @@ const server = createServer(async (request, response) => {
         return;
       }
       await streamVideo(request, response, filePath);
+      return;
+    }
+    if (request.method === 'POST' && url.pathname === '/api/upload/reference') {
+      await uploadReference(request, response, url);
       return;
     }
     if (request.method === 'POST' && url.pathname === '/api/upload/raw') {
@@ -406,13 +569,13 @@ const server = createServer(async (request, response) => {
     if (request.method === 'POST' && url.pathname === '/api/reference/extract-assets') {
       const reference = await getReferenceInfo();
       if (!reference.sourceExists) {
-        sendJson(response, 404, { error: 'No analyzed reference video is available.' });
+        sendJson(response, 404, { error: 'Belum ada tepat satu video referensi aktif di projects/reference.' });
         return;
       }
       const started = spawnTask('reference', join(root, 'src', 'orchestrator', 'analyze-reference.ts'), [String(reference.sourcePath)]);
       sendJson(response, started ? 202 : 409, {
         started,
-        message: 'Extracting reference metadata, frames, and audio. This does not generate a new vision profile.',
+        message: 'Mengekstrak metadata, frame sampel, audio, dan statistik warna referensi. Gaya render tetap dikonfirmasi di form.',
       });
       return;
     }
