@@ -126,6 +126,7 @@ function contentType(filePath: string): string {
   if (extension === '.mkv') return 'video/x-matroska';
   if (extension === '.avi') return 'video/x-msvideo';
   if (extension === '.png') return 'image/png';
+  if (extension === '.svg') return 'image/svg+xml';
   if (extension === '.jpg' || extension === '.jpeg') return 'image/jpeg';
   return 'application/octet-stream';
 }
