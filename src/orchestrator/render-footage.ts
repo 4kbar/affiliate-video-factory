@@ -1,6 +1,6 @@
 import { createHash } from 'node:crypto';
 import { execFile, spawn } from 'node:child_process';
-import { access, mkdir, readFile, writeFile } from 'node:fs/promises';
+import { access, mkdir, readFile, rm, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { promisify } from 'node:util';
@@ -30,7 +30,9 @@ const ffmpeg = path.join(root, 'node_modules', '@remotion', 'compositor-win32-x6
 const ffprobe = path.join(root, 'node_modules', '@remotion', 'compositor-win32-x64-msvc', 'ffprobe.exe');
 const remotionCli = path.join(root, 'node_modules', '@remotion', 'cli', 'remotion-cli.js');
 const videoOnlyPath = path.join(outputDir, `${clipSlug}-phase5-video-only.mp4`);
-const trimmedVideoPath = path.join(renderAssetsDir, `${clipSlug}-trimmed.mp4`);
+// Remotion menyalin seluruh public dir ke setiap bundle; folder per-klip menjaga salinan itu hanya satu video.
+const clipPublicDir = path.join(renderAssetsDir, clipSlug);
+const trimmedVideoPath = path.join(clipPublicDir, `${clipSlug}-trimmed.mp4`);
 const sourceAudioPath = path.join(outputDir, `${clipSlug}-source-audio.wav`);
 const gainedAudioPath = path.join(outputDir, `${clipSlug}-gained-audio.wav`);
 const propsPath = path.join(outputDir, `${clipSlug}-phase5-props.json`);
@@ -40,7 +42,7 @@ const audioOnly = process.argv.includes('--audio-only');
 const main = async () => {
   await mkdir(outputDir, { recursive: true });
   await mkdir(doneDir, { recursive: true });
-  await mkdir(renderAssetsDir, { recursive: true });
+  await mkdir(clipPublicDir, { recursive: true });
 
   const plan = editingPlanSchema.parse(JSON.parse(await readFile(planPath, 'utf8')));
   const sourcePath = path.resolve(root, plan.source.footagePath);
@@ -100,8 +102,10 @@ const main = async () => {
     await runProcess(process.execPath, [
       remotionCli,
       'render', path.join('remotion', 'src', 'index.ts'), 'AffiliateProductVideo', videoOnlyPath,
-      `--props=${propsPath}`, `--public-dir=${renderAssetsDir}`, '--codec=h264', '--concurrency=2',
+      `--props=${propsPath}`, `--public-dir=${clipPublicDir}`, '--codec=h264', '--concurrency=2',
     ], { cwd: root, env: process.env });
+    // Klip trimmed hanya dipakai Remotion; mode --audio-only memakai video-only, jadi aman dihapus.
+    await rm(clipPublicDir, { recursive: true, force: true });
   }
 
   console.log('Extracting the original audio segment and applying +8 dB gain with peak-only compression...');
