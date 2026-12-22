@@ -65,7 +65,8 @@ export const editingPlanSchema = z.object({
     language: z.string().min(1),
     referenceStyle: z.string().min(1),
     placement: z.string().min(1),
-    entries: z.array(subtitleSchema).min(1),
+    // Footage without recognized speech produces a plan with no captions.
+    entries: z.array(subtitleSchema),
     holdUntilReviewed: z.boolean(),
   }),
   colorGrade: z.object({

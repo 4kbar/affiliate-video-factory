@@ -11,11 +11,13 @@ type FootageAnalysis = {
   source: { path: string; sha256: string };
   media: { durationSeconds: number; audio: { codec: string } };
   transcription: { language: string; segments: TranscriptSegment[]; reviewNotes?: Array<{ start: number; end: number; reason: string }> };
-  trimRecommendation: { startSeconds: number; endSeconds: number; durationSeconds: number; rationale: string };
+  // Null when no speech was recognized.
+  trimRecommendation: { startSeconds: number | null; endSeconds: number | null; durationSeconds: number | null; rationale: string };
   visualSamples?: Array<{ timeSeconds: number; path: string }>;
   sceneReview: { scenes?: Array<{ startSeconds: number; endSeconds: number; label: string; visualDescription: string }>; summary?: string; status?: string; note?: string };
   manualReviewNotes?: Array<{ start: number; end: number; reason: string }>;
 };
+type SourceRange = { startSeconds: number; endSeconds: number; durationSeconds: number; rationale: string };
 type ReferenceProfile = {
   source: { path: string; sha256: string };
   visualStyle?: { colorGrade?: { matchGuidance?: string } };
@@ -38,9 +40,27 @@ function referenceMatch(label: string, reference: ReferenceProfile): { beat: str
   return { beat: pick(1), reason: 'Use the reference presenter-led demonstration pace and preserve the original product context.' };
 }
 
-function buildCaptions(analysis: FootageAnalysis, style: RenderStyle) {
-  const trimStart = analysis.trimRecommendation.startSeconds;
-  const trimEnd = analysis.trimRecommendation.endSeconds;
+/**
+ * Footage without recognized speech has a null trim recommendation; keep the whole clip instead.
+ */
+function resolveSourceRange(analysis: FootageAnalysis): SourceRange {
+  const trim = analysis.trimRecommendation;
+  if (trim.startSeconds !== null && trim.endSeconds !== null && trim.durationSeconds !== null) {
+    return { startSeconds: trim.startSeconds, endSeconds: trim.endSeconds, durationSeconds: trim.durationSeconds, rationale: trim.rationale };
+  }
+  const durationSeconds = Number(analysis.media.durationSeconds.toFixed(3));
+  if (!(durationSeconds > 0)) throw new Error('Footage duration is missing; re-run footage analysis.');
+  return {
+    startSeconds: 0,
+    endSeconds: durationSeconds,
+    durationSeconds,
+    rationale: 'No speech was recognized, so the full source clip is used and no captions are generated.',
+  };
+}
+
+function buildCaptions(analysis: FootageAnalysis, range: SourceRange, style: RenderStyle) {
+  const trimStart = range.startSeconds;
+  const trimEnd = range.endSeconds;
   const reviewNotes = [...(analysis.transcription.reviewNotes ?? []), ...(analysis.manualReviewNotes ?? [])];
   const captions: Array<{
     sourceStartSeconds: number; sourceEndSeconds: number; timelineStartSeconds: number; timelineEndSeconds: number;
@@ -104,9 +124,8 @@ async function createEditingPlan(slug: string) {
   const reference = JSON.parse(await readFile(referencePath, 'utf8')) as ReferenceProfile;
   const style = renderStyleFromProfile(reference);
   const spoken = reference.textStyle?.spokenCaptions;
-  const start = footage.trimRecommendation.startSeconds;
-  const end = footage.trimRecommendation.endSeconds;
-  const duration = footage.trimRecommendation.durationSeconds;
+  const trim = resolveSourceRange(footage);
+  const { startSeconds: start, endSeconds: end, durationSeconds: duration } = trim;
   const productTitle = inferProductTitle(footage);
   const reviewedScenes = footage.sceneReview?.scenes ?? [];
   const sourceScenes = reviewedScenes.length > 0
@@ -164,7 +183,7 @@ async function createEditingPlan(slug: string) {
       referenceSha256: reference.source.sha256,
     },
     render: { width: 1080 as const, height: 1920 as const, fps: 30, aspectRatio: '9:16' as const },
-    sourceRange: { startSeconds: start, endSeconds: end, durationSeconds: duration, rationale: footage.trimRecommendation.rationale },
+    sourceRange: { startSeconds: start, endSeconds: end, durationSeconds: duration, rationale: trim.rationale },
     timeline: {
       durationSeconds: duration,
       continuousSourceClip: true,
@@ -177,7 +196,7 @@ async function createEditingPlan(slug: string) {
         ? `${spoken.fontStyle}; ${spoken.fill} text with ${spoken.outline}; no background box`
         : `${style.caption.fontFamily} ${style.caption.fontSizePx}px, ${style.caption.fillColor} fill, ${style.caption.strokeWidthPx}px ${style.caption.strokeColor} stroke`,
       placement: spoken?.placement ?? `top edge at about ${style.caption.topPercent}% of the frame height`,
-      entries: buildCaptions(footage, style),
+      entries: buildCaptions(footage, trim, style),
       holdUntilReviewed: false,
     },
     colorGrade: {
