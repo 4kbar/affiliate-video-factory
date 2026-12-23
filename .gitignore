@@ -29,3 +29,6 @@ projects/footage_analysis/*/audio.wav
 projects/footage_analysis/*/frames/
 .env
 *.log
+
+# Local data exports (e.g. Shopee commission reports); never commit
+imports/
