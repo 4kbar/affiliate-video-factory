@@ -137,8 +137,23 @@ export class JobStore {
   list(): Array<Record<string, unknown>> {
     return this.database.prepare(`
       SELECT id, status, stage, progress_percent, attempt_count, max_attempts, source_path,
-             output_path, qa_report_path, error_message, created_at, updated_at
-      FROM video_jobs ORDER BY created_at DESC, id DESC
+             output_path, qa_report_path, error_message, created_at, updated_at, next_attempt_at
+      FROM video_jobs
+      ORDER BY
+        CASE
+          WHEN status = 'rendering' THEN 0
+          WHEN status = 'queued' AND (next_attempt_at IS NULL OR next_attempt_at <= strftime('%Y-%m-%dT%H:%M:%fZ', 'now')) THEN 1
+          WHEN status = 'queued' THEN 2
+          ELSE 3
+        END,
+        CASE WHEN status = 'rendering' THEN created_at END ASC,
+        CASE WHEN status = 'rendering' THEN id END ASC,
+        CASE WHEN status = 'queued' AND (next_attempt_at IS NULL OR next_attempt_at <= strftime('%Y-%m-%dT%H:%M:%fZ', 'now')) THEN created_at END ASC,
+        CASE WHEN status = 'queued' AND next_attempt_at > strftime('%Y-%m-%dT%H:%M:%fZ', 'now') THEN next_attempt_at END ASC,
+        CASE WHEN status = 'queued' THEN created_at END ASC,
+        CASE WHEN status = 'queued' THEN id END ASC,
+        CASE WHEN status NOT IN ('rendering', 'queued') THEN created_at END DESC,
+        id DESC
     `).all() as Array<Record<string, unknown>>;
   }
 
