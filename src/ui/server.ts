@@ -18,6 +18,7 @@ import {
   suggestGrade, writeJsonAtomic, type ReferenceAssetsFile, type ReferenceProfileFile,
 } from '../reference/reference-state.ts';
 import { captionFonts, renderStyleSchema } from '../../remotion/src/render-style.ts';
+import { mediaKindFromName, rawExtensions, videoExtensions } from '../utils/media-kind.ts';
 
 const root = resolve(dirnameFromUrl(import.meta.url), '..', '..');
 const staticDirectory = join(root, 'ui');
@@ -31,7 +32,6 @@ const editingPlansDirectory = join(root, 'projects', 'editing_plans');
 const logsPath = join(root, 'logs', 'affiliate-video-factory.jsonl');
 const tempDirectory = join(root, 'output', 'render-temp');
 const tsxCliPath = join(root, 'node_modules', 'tsx', 'dist', 'cli.mjs');
-const allowedExtensions = new Set(['.mov', '.mp4', '.m4v', '.mkv', '.webm', '.avi']);
 const maxUploadBytes = 8 * 1024 * 1024 * 1024;
 const env = loadEnv();
 const database = initializeDatabase();
@@ -265,20 +265,20 @@ async function getDashboardStatus() {
     .filter((job) => job.status === 'completed' && typeof job.output_path === 'string')
     .map((job) => String(job.output_path).replaceAll('\\', '/')));
   const jobsBySource = new Map(jobRows.filter((job) => typeof job.source_path === 'string').map((job) => [String(job.source_path), job]));
-  const rawFiles = await Promise.all(rawNames.filter((name) => allowedExtensions.has(extname(name).toLowerCase())).map(async (name) => {
+  const rawFiles = await Promise.all(rawNames.filter((name) => rawExtensions.has(extname(name).toLowerCase())).map(async (name) => {
     const filePath = join(rawDirectory, name);
     const fileStat = await stat(filePath).catch(() => null);
     if (!fileStat?.isFile()) return null;
     const sourcePath = relative(root, filePath).replaceAll('\\', '/');
     const job = jobsBySource.get(sourcePath);
-    return { name, sourcePath, sizeBytes: fileStat.size, modifiedAt: fileStat.mtime.toISOString(), status: job?.status ?? 'new', stage: job?.stage ?? 'awaiting-ingest' };
+    return { name, kind: mediaKindFromName(name), sourcePath, sizeBytes: fileStat.size, modifiedAt: fileStat.mtime.toISOString(), status: job?.status ?? 'new', stage: job?.stage ?? 'awaiting-ingest' };
   }));
-  const outputs = await Promise.all(outputNames.filter((name) => allowedExtensions.has(extname(name).toLowerCase())).map(async (name) => {
+  const outputs = await Promise.all(outputNames.filter((name) => rawExtensions.has(extname(name).toLowerCase())).map(async (name) => {
     const filePath = join(outputDirectory, name);
     const fileStat = await stat(filePath).catch(() => null);
     if (!fileStat?.isFile()) return null;
     const path = relative(root, filePath).replaceAll('\\', '/');
-    return { name, sizeBytes: fileStat.size, modifiedAt: fileStat.mtime.toISOString(), path, qaPassed: qaPassedOutputs.has(path) };
+    return { name, kind: mediaKindFromName(name), sizeBytes: fileStat.size, modifiedAt: fileStat.mtime.toISOString(), path, qaPassed: qaPassedOutputs.has(path) };
   }));
   const counts = {
     queued: jobRows.filter((job) => job.status === 'queued').length,
@@ -321,21 +321,23 @@ async function receiveUpload(request: IncomingMessage, destination: string): Pro
 }
 
 function sendUploadError(response: ServerResponse, error: unknown, fallback: string): void {
-  if (error instanceof Error && error.message === 'UPLOAD_LIMIT') sendJson(response, 413, { error: 'Maximum upload size is 8 GB per video.' });
+  if (error instanceof Error && error.message === 'UPLOAD_LIMIT') sendJson(response, 413, { error: 'Maximum upload size is 8 GB per file.' });
   else sendJson(response, 500, { error: error instanceof Error ? error.message : fallback });
 }
 
-function validateUploadName(requestedName: string, response: ServerResponse, request: IncomingMessage): boolean {
+function validateUploadName(requestedName: string, response: ServerResponse, request: IncomingMessage, allowed: Set<string>): boolean {
   if (!requestedName || requestedName !== basename(requestedName) || /[\\/\0]/.test(requestedName)) {
     sendJson(response, 400, { error: 'Invalid filename.' });
     return false;
   }
-  if (!allowedExtensions.has(extname(requestedName).toLowerCase())) {
-    sendJson(response, 415, { error: 'Unsupported video type.' });
+  if (!allowed.has(extname(requestedName).toLowerCase())) {
+    sendJson(response, 415, { error: allowed === videoExtensions
+      ? 'Format tidak didukung. Video referensi harus MOV, MP4, M4V, MKV, WEBM, atau AVI.'
+      : 'Format tidak didukung. Unggah video (MOV, MP4, M4V, MKV, WEBM, AVI) atau foto (JPG, JPEG, PNG). Foto HEIC perlu diekspor ke JPG dulu.' });
     return false;
   }
   if (Number(request.headers['content-length'] ?? 0) > maxUploadBytes) {
-    sendJson(response, 413, { error: 'Maximum upload size is 8 GB per video.' });
+    sendJson(response, 413, { error: 'Maximum upload size is 8 GB per file.' });
     return false;
   }
   return true;
@@ -347,7 +349,7 @@ function validateUploadName(requestedName: string, response: ServerResponse, req
  */
 async function uploadReference(request: IncomingMessage, response: ServerResponse, url: URL): Promise<void> {
   const requestedName = url.searchParams.get('name') ?? '';
-  if (!validateUploadName(requestedName, response, request)) return;
+  if (!validateUploadName(requestedName, response, request, videoExtensions)) return;
   if (isRunning('reference')) {
     sendJson(response, 409, { error: 'Ekstraksi referensi sedang berjalan; tunggu selesai sebelum mengganti video.' });
     return;
@@ -384,7 +386,7 @@ async function uploadReference(request: IncomingMessage, response: ServerRespons
 
 async function uploadRaw(request: IncomingMessage, response: ServerResponse, url: URL): Promise<void> {
   const requestedName = url.searchParams.get('name') ?? '';
-  if (!validateUploadName(requestedName, response, request)) return;
+  if (!validateUploadName(requestedName, response, request, rawExtensions)) return;
   await mkdir(rawDirectory, { recursive: true });
   const safePath = safeWithin(rawDirectory, join(rawDirectory, requestedName));
   if (!safePath) {
@@ -403,7 +405,7 @@ async function uploadRaw(request: IncomingMessage, response: ServerResponse, url
     const sizeBytes = await receiveUpload(request, destination);
     sendJson(response, 201, { name: basename(destination), sizeBytes, message: 'Uploaded to projects/raw.' });
     addActivity('success', `Uploaded ${basename(destination)} to the raw folder`);
-    logger.info({ file: relative(root, destination), sizeBytes }, 'Raw video uploaded through dashboard');
+    logger.info({ file: relative(root, destination), sizeBytes, kind: mediaKindFromName(destination) }, 'Raw file uploaded through dashboard');
   } catch (error) {
     sendUploadError(response, error, 'Upload failed.');
   }

@@ -11,7 +11,9 @@ import { initializeDatabase } from '../storage/database.js';
 import { JobStore, type VideoJob } from '../storage/job-store.js';
 import { editingPlanSchema } from './editing-plan-schema.js';
 import { runRenderQa } from './render-qa.js';
-import { findReferenceCandidates, getReferenceStatus, referencePaths, restoreArchivedProfile, type ReferenceStatus } from '../reference/reference-state.ts';
+import { findReferenceCandidates, getReferenceStatus, readJson, referencePaths, renderStyleFromProfile, restoreArchivedProfile, type ReferenceProfileFile, type ReferenceStatus } from '../reference/reference-state.ts';
+import { mediaKindFromName, rawExtensions, type MediaKind } from '../utils/media-kind.ts';
+import { gradeImageFile, runImageQa } from './grade-image.ts';
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', '..');
 const rawDirectory = path.join(root, 'projects', 'raw');
@@ -20,7 +22,6 @@ const localTempDirectory = path.join(outputDirectory, 'render-temp');
 const doneDirectory = path.join(root, 'projects', 'done');
 const qaRoot = path.join(root, 'projects', 'qa');
 const txsCliPath = path.join(root, 'node_modules', 'tsx', 'dist', 'cli.mjs');
-const allowedExtensions = new Set(['.mov', '.mp4', '.m4v', '.mkv', '.webm', '.avi']);
 const env = loadEnv();
 const database = initializeDatabase();
 const jobs = new JobStore(database);
@@ -147,7 +148,7 @@ async function scanRawDirectory(): Promise<void> {
   const now = Date.now();
 
   for (const entry of entries) {
-    if (!entry.isFile() || !allowedExtensions.has(path.extname(entry.name).toLowerCase())) continue;
+    if (!entry.isFile() || !rawExtensions.has(path.extname(entry.name).toLowerCase())) continue;
     const absolutePath = path.join(rawDirectory, entry.name);
     visible.add(absolutePath);
     const info = await stat(absolutePath).catch(() => null);
@@ -187,7 +188,7 @@ async function scanRawDirectory(): Promise<void> {
     const jobId = `job-${identity.slice(0, 24)}`;
     const inserted = jobs.enqueue({
       id: jobId,
-      configJson: JSON.stringify({ sourcePath: sourceRelativePath, sourceHash, projectSlug }),
+      configJson: JSON.stringify({ sourcePath: sourceRelativePath, sourceHash, projectSlug, mediaKind: mediaKindFromName(entry.name) ?? 'video' }),
       sourcePath: sourceRelativePath,
       sourceHash,
       projectSlug,
@@ -201,8 +202,68 @@ async function scanRawDirectory(): Promise<void> {
   for (const filePath of stableFiles.keys()) if (!visible.has(filePath)) stableFiles.delete(filePath);
 }
 
+type JobConfiguration = { sourcePath: string; sourceHash: string; projectSlug: string; mediaKind?: MediaKind };
+
+/**
+ * Foto tidak dianalisis atau dirender: hanya di-color grade dengan grade dari profil referensi aktif
+ * (nilai yang sama dengan yang dipakai render video), lalu diperiksa QA dan dipindah ke Done.
+ */
+async function runImageJob(job: VideoJob, configuration: JobConfiguration): Promise<void> {
+  const sourcePath = path.resolve(root, configuration.sourcePath);
+  const projectSlug = job.project_slug || configuration.projectSlug;
+  const extension = path.extname(sourcePath).toLowerCase() === '.png' ? '.png' : '.jpg';
+  const stagingDirectory = path.join(outputDirectory, 'queue-staging');
+  const stagedOutputPath = path.join(stagingDirectory, `${job.id}${extension}`);
+  const finalOutputPath = path.join(doneDirectory, `${projectSlug}-${job.id.slice(-8)}-graded${extension}`);
+  const qaDirectory = path.join(qaRoot, projectSlug);
+  const attemptReportPath = path.join(qaDirectory, `qa_report.attempt-${job.attempt_count}.json`);
+  const reportPath = path.join(qaDirectory, 'qa_report.json');
+  const toRelative = (filePath: string) => path.relative(root, filePath).replaceAll('\\', '/');
+
+  const actualHash = await sha256File(sourcePath);
+  if (actualHash !== job.source_hash) throw new Error('Raw source changed after it entered the queue; refusing to process it.');
+
+  const referenceStatus = await getReferenceStatus(referenceLocations);
+  const profile = await readJson<ReferenceProfileFile>(referenceLocations.profilePath);
+  if (referenceStatus.state !== 'ready' || !profile) throw new Error('Profil referensi belum siap; foto akan di-grade setelah gaya referensi dikonfirmasi.');
+  const { contrast, saturation, brightness } = renderStyleFromProfile(profile).grade;
+
+  jobs.setStage(job.id, 'grading');
+  jobs.setProgress(job.id, 20);
+  await mkdir(stagingDirectory, { recursive: true });
+  const result = await gradeImageFile({ sourcePath, outputPath: stagedOutputPath, grade: { contrast, saturation, brightness }, tempDirectory: localTempDirectory });
+
+  jobs.setStage(job.id, 'qa');
+  jobs.setProgress(job.id, 90);
+  await mkdir(qaDirectory, { recursive: true });
+  const qaReport = await runImageQa({ jobId: job.id, projectSlug, outputPath: stagedOutputPath, expected: result });
+  const reportWithTarget = {
+    ...qaReport,
+    outputPath: toRelative(finalOutputPath),
+    grade: { contrast, saturation, brightness, referenceSha256: referenceStatus.sha256 },
+  };
+  await writeFile(attemptReportPath, `${JSON.stringify(reportWithTarget, null, 2)}\n`, 'utf8');
+  jobs.setQaReport(job.id, toRelative(attemptReportPath));
+  if (!qaReport.passed) {
+    await unlink(stagedOutputPath).catch(() => undefined);
+    const details = qaReport.checks.filter((check) => !check.passed)
+      .map((check) => `${check.name}: diharapkan ${check.expected}, hasil ${check.actual ?? 'tidak tersedia'}`);
+    throw new Error(`Image QA gagal pada ${details.join('; ')}`);
+  }
+  await rename(stagedOutputPath, finalOutputPath);
+  await writeFile(reportPath, `${JSON.stringify(reportWithTarget, null, 2)}\n`, 'utf8');
+  jobs.complete(job.id, toRelative(finalOutputPath), toRelative(reportPath));
+  logger.info({ jobId: job.id, output: toRelative(finalOutputPath), grade: { contrast, saturation, brightness } }, 'Image job graded and passed QA');
+}
+
 async function runJob(job: VideoJob): Promise<void> {
-  const configuration = JSON.parse(job.config_json) as { sourcePath: string; sourceHash: string; projectSlug: string };
+  const configuration = JSON.parse(job.config_json) as JobConfiguration;
+  // Job lama tanpa mediaKind adalah video; job baru menentukan jenisnya dari ekstensi saat masuk antrean.
+  if ((configuration.mediaKind ?? mediaKindFromName(configuration.sourcePath)) === 'image') {
+    await mkdir(localTempDirectory, { recursive: true });
+    await runImageJob(job, configuration);
+    return;
+  }
   const sourcePath = path.resolve(root, configuration.sourcePath);
   const projectSlug = job.project_slug || configuration.projectSlug;
   const analysisPath = path.join(root, 'projects', 'footage_analysis', projectSlug, 'footage_analysis.json');
