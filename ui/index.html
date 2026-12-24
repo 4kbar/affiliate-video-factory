@@ -22,7 +22,7 @@
         <nav class="main-nav" aria-label="Navigasi utama">
           <button class="nav-item active" data-view="overview"><span class="nav-icon">▦</span><span>Batch & Pipeline</span></button>
           <button class="nav-item" data-view="queue"><span class="nav-icon">◷</span><span>Antrean & Proses</span><span class="nav-count" id="nav-queue-count">0</span></button>
-          <button class="nav-item" data-view="outputs"><span class="nav-icon">▣</span><span>Video Selesai</span><span class="nav-count" id="nav-output-count">0</span></button>
+          <button class="nav-item" data-view="outputs"><span class="nav-icon">▣</span><span>Hasil Selesai</span><span class="nav-count" id="nav-output-count">0</span></button>
           <button class="nav-item" data-view="reference"><span class="nav-icon">✦</span><span>Video Referensi</span></button>
           <button class="nav-item" data-view="activity"><span class="nav-icon">≋</span><span>Aktivitas & QA</span></button>
         </nav>
@@ -72,16 +72,16 @@
             <div class="dashboard-grid">
               <div class="left-column">
                 <section class="panel intake-panel">
-                  <div class="panel-heading"><div><div class="section-kicker">01 · INGEST</div><h2>Unggah Video Mentah</h2><p>Tambahkan satu atau beberapa footage ke antrean lokal.</p></div><span class="heading-icon">⇧</span></div>
-                  <div class="drop-zone" id="drop-zone" tabindex="0" role="button" aria-label="Pilih file video">
+                  <div class="panel-heading"><div><div class="section-kicker">01 · INGEST</div><h2>Unggah Video atau Foto</h2><p>Video diedit penuh; foto hanya di-color grade sesuai video referensi.</p></div><span class="heading-icon">⇧</span></div>
+                  <div class="drop-zone" id="drop-zone" tabindex="0" role="button" aria-label="Pilih file video atau foto">
                     <div class="upload-icon"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 16V4m0 0L7.5 8.5M12 4l4.5 4.5M5 15v4h14v-4"></path></svg></div>
-                    <strong>Tarik video ke sini</strong><span>atau <button class="text-button" id="choose-files-button">pilih file</button> dari komputer</span>
-                    <small>MOV · MP4 · M4V · MKV · WEBM · AVI</small>
-                    <input id="raw-file-input" type="file" accept="video/*,.mkv,.avi" multiple hidden />
+                    <strong>Tarik video atau foto ke sini</strong><span>atau <button class="text-button" id="choose-files-button">pilih file</button> dari komputer</span>
+                    <small>MOV · MP4 · M4V · MKV · WEBM · AVI · JPG · PNG</small>
+                    <input id="raw-file-input" type="file" accept="video/*,.mkv,.avi,image/jpeg,image/png,.jpg,.jpeg,.png" multiple hidden />
                   </div>
                   <div class="upload-progress hidden" id="upload-progress"><div class="progress-label"><span id="upload-progress-label">Mengunggah…</span><span id="upload-progress-value">0%</span></div><div class="progress-track"><span id="upload-progress-bar"></span></div></div>
                   <div class="list-heading"><span>FILE DI RAW</span><span id="raw-total-label">0 FILE</span></div>
-                  <div class="compact-list" id="raw-file-list"><div class="empty-state small-empty">Belum ada video raw di folder proyek.</div></div>
+                  <div class="compact-list" id="raw-file-list"><div class="empty-state small-empty">Belum ada video atau foto di folder raw.</div></div>
                   <div class="panel-footnote"><span>ⓘ</span> File akan masuk antrean setelah selesai disalin dan stabil.</div>
                 </section>
 
@@ -114,8 +114,8 @@
           </section>
 
           <section class="view" id="view-outputs">
-            <div class="view-title-row"><div><div class="section-kicker">DELIVERY LIBRARY</div><h1>Video Selesai</h1><p>Preview dan buka hasil yang sudah melewati QA.</p></div><label class="search-field"><span>⌕</span><input id="output-search" type="search" placeholder="Cari nama file…" /></label></div>
-            <div class="output-grid" id="output-grid"><div class="empty-state">Belum ada video selesai.</div></div>
+            <div class="view-title-row"><div><div class="section-kicker">DELIVERY LIBRARY</div><h1>Hasil Selesai</h1><p>Preview dan unduh video serta foto yang sudah melewati QA.</p></div><label class="search-field"><span>⌕</span><input id="output-search" type="search" placeholder="Cari nama file…" /></label></div>
+            <div class="output-grid" id="output-grid"><div class="empty-state">Belum ada hasil selesai.</div></div>
           </section>
 
           <section class="view" id="view-reference">
@@ -152,7 +152,7 @@
       </main>
     </div>
 
-    <dialog id="video-dialog" class="video-dialog"><form method="dialog"><button class="dialog-close" aria-label="Tutup">×</button></form><video id="dialog-video" controls playsinline></video><div class="dialog-caption" id="dialog-caption"></div></dialog>
+    <dialog id="video-dialog" class="video-dialog"><form method="dialog"><button class="dialog-close" aria-label="Tutup">×</button></form><video id="dialog-video" controls playsinline></video><img id="dialog-image" alt="" hidden /><div class="dialog-caption" id="dialog-caption"></div></dialog>
     <dialog id="error-dialog" class="error-dialog"><form method="dialog"><button class="dialog-close" aria-label="Tutup">×</button></form><div class="section-kicker">DETAIL JOB GAGAL</div><h2 id="error-dialog-title">Video</h2><div class="error-dialog-meta" id="error-dialog-meta"></div><section class="error-cause"><h3>Kemungkinan penyebab</h3><p id="error-dialog-cause"></p></section><section class="error-message-section"><h3>Pesan error tercatat</h3><pre id="error-dialog-message"></pre></section><form method="dialog" class="error-dialog-footer"><button class="button button-outline">Tutup</button></form></dialog>
     <div class="toast-stack" id="toast-stack" aria-live="polite"></div>
     <script type="module" src="/app.js"></script>

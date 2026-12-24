@@ -21,7 +21,7 @@ const timeAgo = (value) => {
 const statusLabel = (status) => ({ queued: 'MENUNGGU', rendering: 'AKTIF', completed: 'QA LULUS', failed: 'GAGAL' })[status] ?? status ?? '—';
 const stageLabel = (stage) => ({
   queued: 'Siap diantrekan', claimed: 'Job dimulai', analyzing: 'Analisis footage', planning: 'Menyusun editing plan',
-  rendering: 'Rendering video', qa: 'Pemeriksaan QA', 'retry-wait': 'Menunggu retry', 'recovered-after-restart': 'Dipulihkan setelah restart',
+  rendering: 'Rendering video', grading: 'Color grading foto', qa: 'Pemeriksaan QA', 'retry-wait': 'Menunggu retry', 'recovered-after-restart': 'Dipulihkan setelah restart',
   completed: 'Selesai', failed: 'Gagal', 'manual-retry': 'Retry manual', 'awaiting-reference-profile': 'Menunggu profil referensi',
 })[stage] ?? stage ?? '—';
 const progressPercent = (job) => {
@@ -84,13 +84,13 @@ function renderRawFiles(files = []) {
   byId('stat-raw').textContent = String(files.length);
   byId('raw-total-label').textContent = `${files.length} FILE`;
   if (!files.length) {
-    byId('raw-file-list').innerHTML = '<div class="empty-state small-empty">Belum ada video raw di folder proyek.</div>';
+    byId('raw-file-list').innerHTML = '<div class="empty-state small-empty">Belum ada video atau foto di folder raw.</div>';
     return;
   }
   byId('raw-file-list').innerHTML = files.map((file) => `
     <div class="raw-row">
-      <span class="file-type-icon">${esc(file.name.split('.').at(-1)?.toUpperCase().slice(0, 4))}</span>
-      <div class="row-main"><div class="row-title" title="${esc(file.name)}">${esc(file.name)}</div><div class="row-subtitle">${bytes(file.sizeBytes)} · ${timeAgo(file.modifiedAt)}</div></div>
+      <span class="file-type-icon${file.kind === 'image' ? ' image' : ''}">${esc(file.name.split('.').at(-1)?.toUpperCase().slice(0, 4))}</span>
+      <div class="row-main"><div class="row-title" title="${esc(file.name)}">${esc(file.name)}</div><div class="row-subtitle">${file.kind === 'image' ? 'Foto · color grade · ' : ''}${bytes(file.sizeBytes)} · ${timeAgo(file.modifiedAt)}</div></div>
       <div class="row-end"><span class="mini-status ${esc(file.status)}">${esc(file.status === 'new' ? 'RAW' : statusLabel(file.status))}</span></div>
     </div>`).join('');
 }
@@ -116,7 +116,7 @@ function renderJobs(jobs = []) {
   byId('queue-preview-list').innerHTML = recent.length ? recent.map(jobMarkup).join('') : '<div class="empty-state">Belum ada pekerjaan. Unggah video lalu tekan <strong>Proses antrean</strong>.</div>';
   byId('full-queue-body').innerHTML = jobs.length ? jobs.map((job) => {
     const outputName = String(job.output_path ?? '').split('/').at(-1);
-    return `<tr><td title="${esc(job.source_path)}">${esc(String(job.source_path ?? '').split('/').at(-1))}</td><td><span class="mini-status ${esc(job.status)}">${esc(statusLabel(job.status))}</span></td><td>${esc(stageLabel(job.stage))}</td><td>${progressMarkup(job, true)}</td><td>${Number(job.attempt_count)}/${Number(job.max_attempts)}</td><td>${outputName ? `<a class="job-output-link" href="/media/output/${encodeURIComponent(outputName)}" target="_blank">MP4 ↗</a>` : job.status === 'failed' ? `<button class="error-detail-button" type="button" data-error-job="${esc(job.id)}">Penyebab gagal</button>` : job.qa_report_path ? 'QA tersimpan' : '—'}</td><td>${timeAgo(job.updated_at)}</td></tr>`;
+    return `<tr><td title="${esc(job.source_path)}">${esc(String(job.source_path ?? '').split('/').at(-1))}</td><td><span class="mini-status ${esc(job.status)}">${esc(statusLabel(job.status))}</span></td><td>${esc(stageLabel(job.stage))}</td><td>${progressMarkup(job, true)}</td><td>${Number(job.attempt_count)}/${Number(job.max_attempts)}</td><td>${outputName ? `<a class="job-output-link" href="/media/output/${encodeURIComponent(outputName)}" target="_blank">${esc(outputName.split('.').at(-1).toUpperCase())} ↗</a>` : job.status === 'failed' ? `<button class="error-detail-button" type="button" data-error-job="${esc(job.id)}">Penyebab gagal</button>` : job.qa_report_path ? 'QA tersimpan' : '—'}</td><td>${timeAgo(job.updated_at)}</td></tr>`;
   }).join('') : '<tr><td colspan="7" class="table-empty">Antrean masih kosong.</td></tr>';
   byId('queue-full-stats').innerHTML = [
     ['MENUNGGU', counts.queued], ['SEDANG DIPROSES', counts.active], ['QA LULUS', counts.completed], ['GAGAL', counts.failed],
@@ -128,7 +128,7 @@ function renderJobs(jobs = []) {
 
 function outputMarkup(output) {
   const qaBadge = output.qaPassed ? '<span class="pass-check">✓ QA</span>' : '<span class="output-details">Belum QA</span>';
-  return `<div class="recent-output-row"><button class="output-play" data-play-output="${esc(output.name)}" aria-label="Preview video">▶</button><div class="row-main"><div class="output-name" title="${esc(output.name)}">${esc(output.name)}</div><div class="output-details">${bytes(output.sizeBytes)} · ${timeAgo(output.modifiedAt)}</div></div>${qaBadge}</div>`;
+  return `<div class="recent-output-row"><button class="output-play" data-play-output="${esc(output.name)}" aria-label="Preview ${output.kind === 'image' ? 'foto' : 'video'}">${output.kind === 'image' ? '◩' : '▶'}</button><div class="row-main"><div class="output-name" title="${esc(output.name)}">${esc(output.name)}</div><div class="output-details">${bytes(output.sizeBytes)} · ${timeAgo(output.modifiedAt)}</div></div>${qaBadge}</div>`;
 }
 
 function renderOutputs(outputs = []) {
@@ -136,8 +136,8 @@ function renderOutputs(outputs = []) {
   const filtered = outputs.filter((output) => output.name.toLowerCase().includes(state.outputQuery));
   byId('recent-output-list').innerHTML = outputs.length ? outputs.slice(0, 3).map(outputMarkup).join('') : '<div class="empty-state small-empty">Belum ada hasil render.</div>';
   byId('output-grid').innerHTML = filtered.length ? filtered.map((output) => `
-    <article class="output-card"><div class="output-card-top"><span class="film-glyph">▶</span></div><div class="output-card-body"><div class="output-card-title" title="${esc(output.name)}">${esc(output.name)}</div><div class="output-card-meta"><span>${bytes(output.sizeBytes)}</span><span>${output.qaPassed ? '✓ QA lulus' : 'Belum QA'}</span></div><div class="output-card-actions"><button class="button button-outline button-small" data-play-output="${esc(output.name)}">▶ Preview</button><a class="button button-primary button-small" href="/media/output/${encodeURIComponent(output.name)}" download="${esc(output.name)}">Unduh</a></div></div></article>`).join('') : '<div class="empty-state">Tidak ada video yang cocok.</div>';
-  document.querySelectorAll('[data-play-output]').forEach((button) => button.addEventListener('click', () => openVideo(`/media/output/${encodeURIComponent(button.dataset.playOutput)}`, button.dataset.playOutput)));
+    <article class="output-card"><div class="output-card-top">${output.kind === 'image' ? `<img class="output-thumb" src="/media/output/${encodeURIComponent(output.name)}" alt="" loading="lazy">` : '<span class="film-glyph">▶</span>'}</div><div class="output-card-body"><div class="output-card-title" title="${esc(output.name)}">${esc(output.name)}</div><div class="output-card-meta"><span>${bytes(output.sizeBytes)}</span><span>${output.qaPassed ? '✓ QA lulus' : 'Belum QA'}</span></div><div class="output-card-actions"><button class="button button-outline button-small" data-play-output="${esc(output.name)}">▶ Preview</button><a class="button button-primary button-small" href="/media/output/${encodeURIComponent(output.name)}" download="${esc(output.name)}">Unduh</a></div></div></article>`).join('') : '<div class="empty-state">Tidak ada hasil yang cocok.</div>';
+  document.querySelectorAll('[data-play-output]').forEach((button) => button.addEventListener('click', () => openMedia(`/media/output/${encodeURIComponent(button.dataset.playOutput)}`, button.dataset.playOutput)));
 }
 
 const referenceStateText = {
@@ -401,13 +401,27 @@ async function refreshDashboard() {
   }
 }
 
-function openVideo(src, caption) {
+const isImageName = (name) => /\.(jpe?g|png)$/i.test(String(name));
+
+/** Satu dialog untuk preview hasil: video diputar, foto ditampilkan apa adanya. */
+function openMedia(src, caption) {
   const dialog = byId('video-dialog');
   const video = byId('dialog-video');
-  video.src = src;
+  const image = byId('dialog-image');
+  const showImage = isImageName(caption);
+  video.hidden = showImage;
+  image.hidden = !showImage;
+  if (showImage) {
+    video.removeAttribute('src');
+    image.src = src;
+    image.alt = caption;
+  } else {
+    image.removeAttribute('src');
+    video.src = src;
+  }
   byId('dialog-caption').textContent = caption;
   dialog.showModal();
-  video.play().catch(() => undefined);
+  if (!showImage) video.play().catch(() => undefined);
 }
 
 function openJobError(jobId) {
@@ -487,7 +501,7 @@ async function uploadFiles(files) {
       bar.style.width = `${percentage}%`;
       byId('upload-progress-value').textContent = `${percentage}%`;
     }
-    toast(`${selected.length} video ditambahkan ke projects/raw.`, 'success');
+    toast(`${selected.length} file ditambahkan ke projects/raw.`, 'success');
     await refreshDashboard();
   } catch (error) {
     toast(error.message, 'error');
@@ -545,7 +559,7 @@ function showView(name) {
   state.activeView = name;
   document.querySelectorAll('.view').forEach((view) => view.classList.toggle('active', view.id === `view-${name}`));
   document.querySelectorAll('.nav-item').forEach((item) => item.classList.toggle('active', item.dataset.view === name));
-  const labels = { overview: 'Batch & Pipeline', queue: 'Antrean & Proses', outputs: 'Video Selesai', reference: 'Video Referensi', activity: 'Aktivitas & QA' };
+  const labels = { overview: 'Batch & Pipeline', queue: 'Antrean & Proses', outputs: 'Hasil Selesai', reference: 'Video Referensi', activity: 'Aktivitas & QA' };
   byId('breadcrumb-current').textContent = labels[name] ?? name;
 }
 
@@ -584,9 +598,9 @@ document.addEventListener('click', (event) => {
   const errorButton = event.target.closest('[data-error-job]');
   if (errorButton) openJobError(errorButton.dataset.errorJob);
   const button = event.target.closest('[data-play-output]');
-  if (button && !button.classList.contains('output-play')) openVideo(`/media/output/${encodeURIComponent(button.dataset.playOutput)}`, button.dataset.playOutput);
+  if (button && !button.classList.contains('output-play')) openMedia(`/media/output/${encodeURIComponent(button.dataset.playOutput)}`, button.dataset.playOutput);
 });
-byId('video-dialog').addEventListener('close', () => { byId('dialog-video').pause(); byId('dialog-video').removeAttribute('src'); });
+byId('video-dialog').addEventListener('close', () => { byId('dialog-video').pause(); byId('dialog-video').removeAttribute('src'); byId('dialog-image').removeAttribute('src'); });
 
 await refreshDashboard();
 setInterval(refreshDashboard, 3000);
